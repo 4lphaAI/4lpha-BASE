@@ -387,6 +387,15 @@ export function gridStrandedLines(grid: Pick<GridPublicView, "rungs" | "symbol">
   };
 }
 
+/** Hotfix 2026-12-02 (operator: "Hotfix ẩn trên UI"): a `residual` rung of an armed grid whose amounts at the view's block are all
+ *  read as zero (inside the range and owed) was emptied by its shift; the position table hides it. The plane still marks it `closed`
+ *  only by its finalized inventory pass (GRID-SPEC 7.9), which waits while any shift awaits finality. An unread amount, or a grid
+ *  that is closing, closed or stranded, keeps the row shown, and `gridStrandedLines` is unchanged. */
+export function gridResidualEmptied(rung: GridRung, phase: GridPublicView["phase"]): boolean {
+  if (rung.state !== "residual" || phase !== "armed") return false;
+  return [rung.amount0Raw, rung.amount1Raw, rung.owed0Raw, rung.owed1Raw].every((v) => v === "0");
+}
+
 export const GRID_CLOSE_REASON_TEXT: Readonly<Record<GridCloseReason, string>> = {
   shift: "moved by a shift", "term-end": "closed at term end", "owner-removed": "closed on Remove", revoked: "closed after the key was revoked",
   "ownership-lost": "no longer in this wallet", emptied: "emptied",

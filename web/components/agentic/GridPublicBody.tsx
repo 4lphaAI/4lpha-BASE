@@ -22,7 +22,7 @@ import { relativeTime } from "@/lib/exec/agent-detail";
 import { gridModelLabel } from "@/lib/grid/economics";
 import type { Candle } from "@/lib/market-data";
 import { GRID_CHART_INTERVALS, GRID_CLOSE_REASON_TEXT, gridBand, gridBpsText, gridChartLines, gridChartMarkers, gridFillPrice,
-  gridHeldLegText, gridLaneUsdcText, gridOrderDetail, gridOrderOutcome, gridPercentText, gridUsdcText,
+  gridHeldLegText, gridLaneUsdcText, gridOrderDetail, gridOrderOutcome, gridPercentText, gridResidualEmptied, gridUsdcText,
   type GridChartInterval, type GridPublicView, type GridRung } from "@/lib/agenticGrid";
 
 const TICK_ASK = "var(--warn)", TICK_BID = "var(--cat-grid)";
@@ -114,8 +114,9 @@ export function GridPublicBody({ grid, wallet, capitalLane, hireStartedAtMs, ref
   const hodl = grid.hodl === null ? "-" : grid.hodl.gainBps !== undefined ? gridBpsText(grid.hodl.gainBps) : gridUsdcText(grid.hodl.gainUsdcRaw, true);
   const opened = grid.phase === "armed" || grid.phase === "closing" || grid.phase === "closed" || grid.phase === "stranded" && grid.rungs.length > 0;
   const model = gridModelLabel({ gapTicks: grid.gapTicks, tickSpacing: 10 }) ?? "-";
-  // Operator 2026-11-29: only active positions are listed (closed rows hidden).
-  const rows = grid.rungs.filter((rung) => rung.state !== "closed").sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || (a.role === b.role ? 0 : a.role === "sell" ? -1 : 1));
+  // Operator 2026-11-29: only active positions are listed (closed rows hidden). Hotfix 2026-12-02: while the grid runs, a residual
+  // rung the chain reads as empty is hidden too (it waits only for the finalized inventory pass to be marked closed).
+  const rows = grid.rungs.filter((rung) => rung.state !== "closed" && !gridResidualEmptied(rung, grid.phase)).sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || (a.role === b.role ? 0 : a.role === "sell" ? -1 : 1));
   /** The transaction that minted a rung: the latest committed arm or shift sent at or before its mint block's time. */
   const mintTx = (rung: GridRung): string | null => {
     if (rung.openedAtMs === undefined) return null;
