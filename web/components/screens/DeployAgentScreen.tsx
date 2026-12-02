@@ -899,8 +899,8 @@ const TRADFI_SECTIONS = {
     { title: "Agent", fields: [
       { k: "agentName", label: "Agent name", type: "text", v: "TradFi Schedule Agent" },
       { k: "schedAsset", type: "bstockSelect", v: null },
-      { k: "capital", label: "Total budget", type: "stepper", v: "50", step: 5, min: 5, suffix: "USDC" },
-      { k: "schedAmount", label: "Amount per buy", type: "stepper", v: "5", step: 1, min: 5, suffix: "USDC" },
+      { k: "capital", label: "Total budget", type: "stepper", v: "50", step: 5, min: 3, suffix: "USDC" },
+      { k: "schedAmount", label: "Amount per buy", type: "stepper", v: "5", step: 1, min: 3, suffix: "USDC" },
     ] },
     { title: "Schedule", fields: [
       { k: "schedFreq", type: "hidden", v: "Daily" },
@@ -914,7 +914,8 @@ const TRADFI_SECTIONS = {
       { k: "navPremium", type: "hidden", v: "1.5" },
       { k: "slippage", type: "hidden", v: "1" },
       { k: "navGuardUI", type: "navGuard", v: null },
-      { k: "sessionGuard", label: "check", type: "check", v: false, text: "Only buy during US market hours (9:30–16:00 ET, Mon–Fri). Exchange holidays are not modelled." },
+      // Operator hotfix 2026-12-02: the market-hours option is removed; Schedule buy runs at any hour.
+      { k: "sessionGuard", type: "hidden", v: false },
     ] },
     { title: "Finish", fields: [
       { k: "endRule", type: "hidden", v: "budget" },
@@ -2459,7 +2460,7 @@ function LegacyDeployAgentScreen({ kind, go }) {
         tradeMode: "schedule" as const, scheduleToken: scheduleToken ?? "", scheduleIntervalSec: SCHED_INTERVALS[String(values.schedFreq ?? "Daily")] ?? 86400,
         scheduleFirstAtSec, scheduleEndKind: values.endRule ?? "budget", scheduleEndAtSec,
         scheduleEndRuns: values.endRule === "runs" ? Math.max(1, Math.min(1000, Number(values.endRuns ?? 1))) : null,
-        scheduleMarketHoursOnly: values.sessionGuard === true, scheduleMaxPremiumBps: values.navGuard === false ? 150 : Math.max(50, Math.min(150, Math.round(Number(values.navPremium ?? "1.5") * 100))),
+        scheduleMarketHoursOnly: false, scheduleMaxPremiumBps: values.navGuard === false ? 150 : Math.max(50, Math.min(150, Math.round(Number(values.navPremium ?? "1.5") * 100))),
       } : tradfiDca ? {
         tradeMode: "dca" as const, dcaToken: dcaStock.address, dcaStepBps: Math.round(dcaNum(values.dcaStep) * 100), dcaStepMultiplierBps: 12_000,
         dcaTakeProfitBps: Math.round(dcaNum(values.dcaTp) * 100), dcaOrderWei: dcaOrderWei.toString(10), dcaMaxOrders,
@@ -2480,9 +2481,9 @@ function LegacyDeployAgentScreen({ kind, go }) {
     if (tradfiV2) {
       if (tradfiSchedule) {
         const amountWei = BigInt(tradeSettings.entryWei);
-        if (amountWei < 5n * 10n ** 18n) return "Amount per buy must be at least 5 USDC.";
+        if (amountWei < 3n * 10n ** 18n) return "Amount per buy must be at least 3 USDC.";
         if (totalWei < amountWei) return "Total budget must be at least the amount per buy.";
-        // CORE-SPEC 12.2 fee blocker: one buy plus the platform fee, which is 0 on Base, so 5 USDC capital at 5 USDC a buy passes.
+        // CORE-SPEC 12.2 fee blocker: one buy plus the platform fee, which is 0 on Base, so 3 USDC capital at 3 USDC a buy passes.
         const reservation = amountWei + amountWei * BigInt(BASE_PLATFORM_FEE_BPS) / 10_000n;
         if (totalWei < reservation) return "Total budget must cover at least one buy plus the platform fee.";
         if (typeof scheduleToken !== "string" || !/^0x[0-9a-f]{40}$/u.test(scheduleToken)) return "Select a quoted stock.";

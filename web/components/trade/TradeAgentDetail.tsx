@@ -585,7 +585,6 @@ function EditPanel({ initial, onCancel, onSave, busy }: {
         </select><small>Cycles keep counting from the hire time under the new frequency; the signed BNB cap does not change.</small></label>
         <label><span>Slippage tolerance</span><Stepper value={draft.slippageBps / 100} suffix="%" min={0.5} max={5} step={0.5} onChange={(value) => setDraft({ ...draft, slippageBps: Math.round(value * 100) })} /><small>Between 0.5% and 5%.</small></label>
         <label><span>Max premium to NAV</span><Stepper value={(draft.scheduleMaxPremiumBps ?? 150) / 100} suffix="%" min={0.5} max={1.5} step={0.1} onChange={(value) => setDraft({ ...draft, scheduleMaxPremiumBps: Math.round(value * 100) })} /><small>Between 0.5% and 1.5%; the platform never buys above +1.5% regardless.</small></label>
-        <label><span><input type="checkbox" checked={draft.scheduleMarketHoursOnly === true} onChange={(event) => setDraft({ ...draft, scheduleMarketHoursOnly: event.target.checked })} /> Market hours only</span><small>Exchange holidays are not modelled.</small></label>
       </div>
       <div className="fl-trade-kicker">Finish</div>
       <div className="fl-trade-edit__grid fl-trade-edit__grid--three">

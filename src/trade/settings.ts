@@ -237,7 +237,8 @@ const REQUIRED_SETTINGS_KEYS = SETTINGS_KEYS.filter((key) =>
 );
 
 export const SCHEDULE_INTERVALS_SEC = [3600, 14400, 28800, 43200, 86400] as const;
-export const SCHEDULE_MIN_BUY_WEI = 5_000_000_000_000_000_000n;
+/** Operator hotfix 2026-12-02: a Schedule buy is at least 3 USDC (was 5, ruling D3). */
+export const SCHEDULE_MIN_BUY_WEI = 3_000_000_000_000_000_000n;
 /** D10 as ruled (R2.1, R2.16): the base order is at least 15 USDT. */
 export const DCA_MIN_BASE_WEI = 15_000_000_000_000_000_000n;
 /** R6: every DCA order is at least 10 USDT. */
@@ -672,7 +673,7 @@ export function parseTradeSettings(value: unknown): TradeSettingsParseResult {
     if (value["tradeMode"] !== "schedule") return fail('Schedule settings require tradeMode="schedule".');
     if (!hasV2Key || executionModel !== "tradfi") return fail("Schedule settings require the TradFi v2 USDT tuple.");
     if (BigInt(value["minEntryWei"] as string) !== BigInt(entryWei)) return fail("Schedule minEntryWei must equal entryWei.");
-    if (BigInt(entryWei) < SCHEDULE_MIN_BUY_WEI || BigInt(entryWei) > MAX_UINT256) return fail("Schedule entryWei must be at least 5 USDT and fit uint256.");
+    if (BigInt(entryWei) < SCHEDULE_MIN_BUY_WEI || BigInt(entryWei) > MAX_UINT256) return fail("Schedule entryWei must be at least 3 USDC and fit uint256.");
     if (BigInt(value["capitalQuoteWei"] as string) < BigInt(entryWei)) return fail("Schedule capitalQuoteWei must cover entryWei.");
     if (maxOpenPositions !== 1) return fail("Schedule maxOpenPositions must equal 1.");
     if (takeProfitBps !== null || stopLossBps !== null || maxHoldSec !== null) return fail("Schedule exits must be unset.");

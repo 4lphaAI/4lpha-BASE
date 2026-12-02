@@ -39,7 +39,7 @@ const minimumCapital = {
   compound: "Minimum delegated capital: 10 USDC.",
   lending: "Minimum reserve: your per-rescue USDC cap.",
   trade: "Minimum: max buy × slots, plus any buy fees.",
-  schedule: "Minimum: one scheduled buy, from 5 USDC.",
+  schedule: "Minimum: one scheduled buy, from 3 USDC.",
   dca: "Minimum: 35 USDC (25 base + 10 dip buy).",
   smart: "Minimum: 50 USDC for 2 stocks, +25 per extra.",
 };
