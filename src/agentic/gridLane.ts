@@ -16,7 +16,7 @@ import { GRID_LATEST_SAMPLE_MS, GRID_MIN_MINUTES_BETWEEN_EXITS, GRID_RAILS, grid
   type GridDecisionRecord, type GridHoldCode, type GridLatestHead, type GridOrderKind, type GridPin, type GridRun, type GridRung, type GridShape, type GridShiftSkipReason, type GridStep } from "./grid.js";
 import { clearGridCrossEvidence, gridCrossPairCanonical, gridCrossPosition, startGridCrossSampler, type GridCrossSampler } from "./gridCrossLatest.js";
 import { gridSendOrder } from "./gridSubmit.js";
-import { checkGridArmLatest, gridShiftLatestScope, isGridAcceptedBroadcast, isGridArmOrder, isGridArmSwap, type GridArmLatestStatus } from "./gridArmLatest.js";
+import { checkGridArmLatest, gridInventoryBlockedBy, gridShiftLatestScope, isGridAcceptedBroadcast, isGridArmOrder, isGridArmSwap, type GridArmLatestStatus } from "./gridArmLatest.js";
 import { gridArmSwapAnswerHash } from "./resolve.js";
 import { completeGridVerdict, gridBurnProven, gridDeadlineBearing, gridHashlessCandidates, gridInventoryUpdates, gridStepIds, verifyGridOrder, type GridInventoryRead } from "./gridResolve.js";
 import { GRID_USDC as GRID_USDC_TOKEN, readGridAllowance, readGridBalance, readGridPool, readGridPoolPins, readGridPosition, readGridSlot0, type GridChain, type GridPositionRead } from "./slipstream.js";
@@ -90,7 +90,9 @@ export async function runAgenticGridStep(deps: GridLaneDeps, row: AgenticWallet,
     // 3. Resolve open grid orders (7.6) and reconcile positions (7.9).
     let latest = await checkGridArmLatest(deps.store, deps.gridChain, ctx.agentId);
     if (await resolveOpen(ctx, latest)) latest = await checkGridArmLatest(deps.store, deps.gridChain, ctx.agentId);
-    if (!fast && latest === "clear") await reconcile(ctx);
+    // Hotfix 2026-12-02: a pending shift or refill witness alone no longer suspends the inventory (`gridInventoryBlockedBy`).
+    if (!fast && (latest === "clear" || latest === "canonical-pending"
+      && !(await deps.store.gridArmLatestOrders(ctx.agentId, true)).some(gridInventoryBlockedBy))) await reconcile(ctx);
     if (noSend) return await deps.store.getWallet(row.pairingId) ?? row;
     await renew(ctx);
     await act(ctx, latest);

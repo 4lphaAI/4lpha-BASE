@@ -10,8 +10,8 @@ import { GRID_LANE_CHARGED, GRID_LATEST_MAX_AGE_MS, gridLatestWitnessFresh, grid
 import type { AgenticLpRun } from "./lpRun.js";
 import { lendingObligates, type AgenticLendingRun } from "./lendingRun.js";
 import { splitLendingReserve } from "./lendingMath.js";
-import { gridArmLatestOrderState, gridArmLatestState, gridArmLatestWitness, gridShiftLatestScope, isGridAcceptedBroadcast, isGridArmOrder, isGridArmSwap,
-  type GridArmLatestWitness } from "./gridArmLatest.js";
+import { gridArmLatestOrderState, gridArmLatestState, gridArmLatestWitness, gridInventoryBlockedBy, gridShiftLatestScope, isGridAcceptedBroadcast, isGridArmOrder,
+  isGridArmSwap, type GridArmLatestWitness } from "./gridArmLatest.js";
 import type { TradeIntentStore } from "../store/tradeIntents.js";
 import type { CmcBudgetStore } from "../store/tradeCmc.js";
 import type { KillSwitch } from "../killswitch/killswitch.js";
@@ -2314,7 +2314,7 @@ export class AgenticStore {
   async applyGridInventory(agentId: string, F: { number: number; hash: Hex }, updates: readonly GridInventoryUpdate[]): Promise<boolean> {
     if (this.#sql !== null) return this.#sql.transaction(async tx => {
       const mark = await tx.query(`update agentic_grid_runs set inv_block=$2,inv_hash=$3,updated_at=${CLOCK} where agent_id=$1
-        and not exists(select 1 from agentic_orders witness where witness.agent_id=$1 and ${GRID_LATEST_NONFINAL_SQL})
+        and not exists(select 1 from agentic_orders witness where witness.agent_id=$1 and ${GRID_INVENTORY_BLOCK_SQL})
         and (inv_block is null and inv_hash is null or inv_block<$2 or inv_block=$2 and inv_hash=$3) returning agent_id`, [agentId, F.number, F.hash]);
       if (mark.rows.length !== 1) return false;
       for (const u of updates) {
@@ -2330,7 +2330,7 @@ export class AgenticStore {
     });
     return this.#locked(async () => {
       const run = this.#gridRuns.get(agentId);
-      if (run === undefined || this.#gridArmLatestBlocked(agentId) || !(run.invBlock === null && run.invHash === null || run.invBlock !== null && run.invBlock < F.number || run.invBlock === F.number && run.invHash === F.hash)) return false;
+      if (run === undefined || [...this.#orders.values()].some(o => o.agentId === agentId && gridInventoryBlockedBy(o)) || !(run.invBlock === null && run.invHash === null || run.invBlock !== null && run.invBlock < F.number || run.invBlock === F.number && run.invHash === F.hash)) return false;
       Object.assign(run, { invBlock: F.number, invHash: F.hash, updatedAt: this.#now() });
       for (const u of updates) {
         const r = this.#gridRungs.get(`${agentId}|${u.tokenId}`);
@@ -2583,6 +2583,9 @@ function gridSealMatches(mode: GridSealMode, o: AgenticOrder, now: number, opts:
  */
 const GRID_LATEST_VALID_SQL = gridLatestValidSql("witness.");
 const GRID_LATEST_NONFINAL_SQL = gridLatestNonfinalSql("witness.");
+/** Hotfix 2026-12-02, `gridInventoryBlockedBy`'s SQL: every nonfinal witness except a valid pending shift or refill witness. */
+const GRID_INVENTORY_BLOCK_SQL = `${GRID_LATEST_NONFINAL_SQL} and not (${gridLatestValidSql("witness.")}
+  and witness.evidence->'gridArmLatest' ? 'scope' and (witness.evidence->'gridArmLatest'->>'state')='pending')`;
 const GRID_MATRIX = `exists(select 1 from agentic_wallets w where w.agent_id=o.agent_id and w.wallet_address=o.wallet_address and w.session_ciphertext is not null
    and (o.kind='grid-close' and w.state in ('bound','ending')
      or o.kind<>'grid-close' and w.state='bound' and w.settings_hold is null and w.entries_stopped is null and n.ms+5000<w.entry_cutoff_ms)

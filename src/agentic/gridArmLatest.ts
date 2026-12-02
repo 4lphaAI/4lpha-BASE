@@ -57,6 +57,17 @@ export function gridArmLatestOrderState(order: AgenticOrder): ReturnType<typeof 
   return matchesScope && order.outcome === "committed" && hash(order.txHash) && sameHash(witness.txHash, order.txHash) ? state : "invalid";
 }
 
+/**
+ * Hotfix 2026-12-02 (operator: "sửa luôn phần plane cho residual tự đóng"): the witnesses that suspend the finalized inventory pass
+ * (GRID-SPEC 7.9). GRID-OPEN-LATEST-SPEC suspends it until every opening witness is final; GRID-SHIFT-LATEST-SPEC only lets residual
+ * bookkeeping wait for finality, so a valid pending shift or refill witness no longer suspends it (a grid that shifted about every
+ * 20 minutes never closed its old rungs). An orphaned or invalid witness of any scope still suspends it.
+ */
+export function gridInventoryBlockedBy(order: AgenticOrder): boolean {
+  const state = gridArmLatestOrderState(order);
+  return state !== null && state !== "final" && !(state === "pending" && gridArmLatestWitness(order.evidence)?.scope !== undefined);
+}
+
 /** Pending receipts permit dependent writes only after an agreed canonical read. Orphans remain latched. */
 export async function checkGridArmLatest(store: AgenticStore, chain: GridChain, agentId: string): Promise<GridArmLatestStatus> {
   const orders = await store.gridArmLatestOrders(agentId, true);
