@@ -9,8 +9,9 @@ import { agenticEnabled } from "@/lib/agentic";
 import type { TradeSettings } from "@/lib/trade";
 import { AgenticDeployModal } from "./HireAgenticTradeDeploy";
 
-export function BaseGridDeploy({ settings, blockedReason, label, color, go }: {
+export function BaseGridDeploy({ settings, blockedReason, label, color, go, initialTerm }: {
   readonly settings: TradeSettings; readonly blockedReason: string | null; readonly label: string; readonly color: string; go(route: string): void;
+  /** HIRE-FLOW-SPEC 5.3: the term of a Hire Now copy. */ readonly initialTerm?: 7 | 30 | undefined;
 }) {
   const [open, setOpen] = React.useState(false);
   if (!agenticEnabled) return null;
@@ -18,7 +19,7 @@ export function BaseGridDeploy({ settings, blockedReason, label, color, go }: {
     <div style={{ display: "grid", gap: 14, marginTop: 26, paddingTop: 20, borderTop: "1px solid var(--line-1)" }}>
       <Button variant="primary" size="lg" onClick={() => setOpen(true)}>Deploy {label}</Button>
     </div>
-    {open ? <AgenticDeployModal settings={settings} go={go} blockedReason={blockedReason} label={label} color={color}
+    {open ? <AgenticDeployModal settings={settings} go={go} blockedReason={blockedReason} label={label} color={color} initialTerm={initialTerm}
       onClose={() => setOpen(false)} /> : null}
   </>;
 }

@@ -30,7 +30,9 @@ export type AgenticFacts = { readAtMs: number; status: string; tradeAllTokens: b
   dailyLimit: number; quotaUsed: number; x402DailyLimit: number; x402QuotaUsed: number; signInMaxTimeMs: number | null; usdtWei: string; bnbWei: string; balancesAtMs?: number;
   walletApi?: never; agentApi?: never; grid?: never };
 export type BankrFacts = { readAtMs: number; status: string; walletApi: "ok" | "off" | "unavailable"; agentApi: "off" | "on" | "unknown"; usdtWei: string; balancesAtMs?: number;
-  /** The plane's `BankrFactsRead.grid` (GRID-SPEC 4.4), set by its hire path; the pairing facts the browser reads do not carry it today (addendum A3). */
+  /** HIRE-FLOW-SPEC 2.2: the wallet's ETH (wei) at the same `latest` block as `usdtWei`, read by the funding step only. */
+  ethWei?: string;
+  /** The plane's `BankrFactsRead.grid` (GRID-SPEC 4.4), set by its hire path once the pairing holds hire params; the funding step reads `ethWei` above first. */
   grid?: { ethWei: string; pool: { ok: boolean; reason: string | null }; tick?: number | null };
   tradeAllTokens?: never; abnormalTxnHandling?: never; dailyLimit?: never; quotaUsed?: never; x402DailyLimit?: never; x402QuotaUsed?: never; signInMaxTimeMs?: never; bnbWei?: never };
 export type AgenticPairing = { state: string; walletAddress: string | null; codeAttemptsLeft: number; facts: AgenticFacts | BankrFacts | null;

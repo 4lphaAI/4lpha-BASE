@@ -24,6 +24,7 @@ import { BASE_GRID_POOLS } from "@/lib/agenticGrid";
 import { useGridCandles } from "./useGridCandles";
 import { LendingPublicBody } from "./LendingPublicBody";
 import { isLendingPublicView, type LendingPublicView } from "@/lib/agenticLending";
+import { hireCopyFromTemplate, saveHireCopy } from "@/lib/hireCopy";
 
 type PublicPosition = { ref: string; token: string; symbol: string | null; decimals: number | null; status: string; openedAt: number; closedAt: number | null;
   entryUsdtWei: string | null; exitUsdtWei: string | null; tokenAmount: string | null; pnlBps: string | null; closeReason: string | null;
@@ -64,6 +65,8 @@ type PublicWallet = { wallet: string; custody: "binance-agentic"; agent: null | 
   grid?: unknown;
   lp?: unknown;
   lending?: unknown;
+  /** HIRE-FLOW-SPEC 5.1: the settings Hire Now copies; read through hireCopyFromTemplate, never cast. Absent on an older plane. */
+  hireTemplate?: unknown;
 } };
 /* CORE-SPEC 12.1: the local badge and the chart's empty state; neither `/api/token-icons` nor the OHLCV route is requested. */
 const NO_TOKEN_ICONS: Readonly<Record<string, string | null>> = {};
@@ -257,6 +260,12 @@ function MemeDecisionLog({ log }: { log: AgenticMemeDecisionLogDto }) {
   </section>;
 }
 
+/** OWNER-SPEC 7.2: looks like a disabled secondary button (design) but is not a control; `place` is its position in the actions grid. */
+function readOnlyNote(place: React.CSSProperties): React.ReactNode {
+  return <span role="note" title="Read-only page. The wallet owner manages this agent at My agents." aria-label="Read-only page. The wallet owner manages this agent at My agents." className="fl-btn fl-btn--secondary"
+    style={{ ...place, opacity: 0.4, cursor: "default" }}><Icon name="eye" size={15} />Read-only</span>;
+}
+
 function modelLabel(id: string): string {
   return tradeModelLabel(id).replace(/^Auto:\s*/u, "");
 }
@@ -382,6 +391,14 @@ export function AgenticPublicScreen({ wallet, go, baseAi = false, owner }: { wal
   const holdLabel = (code: string): string => { const label = new AgenticRequestError(code).message; return label === code ? `Settings hold: ${code.replace(/-/gu, " ")}.` : label; };
   const shown: Tab = tabs.includes(tab) ? tab : "Open Positions";
   const refresh = <Button variant="ghost" size="sm" icon={<Icon name="refresh" size={13} />} onClick={() => void load()}>Refresh</Button>;
+  // HIRE-FLOW-SPEC 4 (HF-D6): the glyph takes the agent's category colour, as the BSC detail page does.
+  // The Trading modes keep the stylesheet's `--cat-yield` (no inline style, so their markup is unchanged).
+  const category = hasGrid ? "grid" : hasLp ? "lp" : hasLending ? "health" : null;
+  const glyphStyle: React.CSSProperties | undefined = category === null ? undefined
+    : { color: `var(--cat-${category})`, borderColor: `var(--cat-${category})`, background: `var(--cat-${category}-tint)` };
+  // HIRE-FLOW-SPEC 5.2 (HF-D7): the public page only (the owner page is not read-only), when the template is well formed and its route is on.
+  const hireCopy = owner === undefined && go !== undefined && agent !== null ? hireCopyFromTemplate(agent.hireTemplate, wallet) : null;
+  const hireNow = () => { if (hireCopy === null || go === undefined) return; saveHireCopy(hireCopy); go(`/deploy/${hireCopy.kind}`); };
   const openHead = <div className="fl-trade-position fl-trade-position--head"><span>Position</span><span>Age</span><span>Size</span><span>Exit plan</span><span>Chart</span><span className="fl-trade-heading-end">Unrealised</span><span className="fl-trade-heading-end">Actions</span></div>;
   const toggle = (id: string) => () => setExpanded(expanded === id ? null : id);
   // An AI page on Base names Bankr, whether the answer carries the executor's Binance-named code or its Bankr name (audit A06), and prints no
@@ -393,7 +410,7 @@ export function AgenticPublicScreen({ wallet, go, baseAi = false, owner }: { wal
     {go === undefined ? null : <Button variant="ghost" size="sm" icon={<Icon name="chevron-right" size={14} style={{ transform: "rotate(180deg)" }} />} onClick={() => go("/account")}>My agents</Button>}
     <div className="fl-trade-hero">
       <div className="fl-trade-title-stack">
-        <div className="fl-trade-title"><span className="fl-card__glyph"><Icon name={hasGrid ? "grid-trading" : hasLp ? "lp-rebalance" : hasLending ? "health-shield" : "yield"} size={22} /></span><h1>{agent?.name ?? "Bankr Wallet"}</h1>
+        <div className="fl-trade-title"><span className="fl-card__glyph" style={glyphStyle}><Icon name={hasGrid ? "grid-trading" : hasLp ? "lp-rebalance" : hasLending ? "health-shield" : "yield"} size={22} /></span><h1>{agent?.name ?? "Bankr Wallet"}</h1>
           {agent === null ? null : <StatusBadge status={state} pill {...(stateLabel === undefined ? {} : { label: stateLabel })} />}
           {live && agent !== null ? <SessionExpiryChip expiresAt={Math.floor(agent.hireEndsAtMs / 1_000)} nowMs={nowMs} /> : null}</div>
         <span className="fl-trade-kicker fl-trade-agent-id" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}><span style={{ verticalAlign: "middle", marginRight: 8 }}>Bankr Wallet</span><a href={`https://basescan.org/address/${wallet}`} target="_blank" rel="noopener noreferrer" style={{ color: "inherit", textDecoration: "underline", textTransform: "none", letterSpacing: "normal" }}>{wallet}</a>{dcaView === null ? null : <span style={{ marginLeft: 12, textTransform: "none", letterSpacing: "normal" }}>Auto DCA · {dcaView.symbol}</span>}{gridView === null ? null : <span style={{ marginLeft: 12, textTransform: "none", letterSpacing: "normal" }}>Grid · {gridView.symbol ?? "stock"} / USDC</span>}</span>
@@ -402,8 +419,10 @@ export function AgenticPublicScreen({ wallet, go, baseAi = false, owner }: { wal
       </div>
       <div className="fl-hired-actions">
         {/* Looks like a disabled secondary button (design), but is not a control: this page has no owner actions (OWNER-SPEC 7.2, OD7b: the owner's are at /account). */}
-        {owner?.actions ?? <span role="note" title="Read-only page. The wallet owner manages this agent at My agents." aria-label="Read-only page. The wallet owner manages this agent at My agents." className="fl-btn fl-btn--secondary"
-          style={{ gridColumn: "1 / -1", justifySelf: "end", opacity: 0.4, cursor: "default" }}><Icon name="eye" size={15} />Read-only</span>}
+        {owner?.actions ?? (hireCopy === null ? readOnlyNote({ gridColumn: "1 / -1", justifySelf: "end" })
+          : <div style={{ gridColumn: "1 / -1", justifySelf: "end", display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
+            <Button variant="primary" icon={<Icon name="plus" size={15} />} onClick={hireNow}>Hire Now</Button>
+            {readOnlyNote({})}</div>)}
       </div>
     </div>
     {typeof owner?.below === "function" ? owner.below(hasPortfolio) : owner?.below}

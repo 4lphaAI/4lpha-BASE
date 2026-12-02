@@ -40,14 +40,12 @@ export const GRID_TERM_LINES = [
   "Remove at My agents closes both positions first, then ends the agent.",
   "If you revoke the key at bankr.bot while positions are open, 4lpha can no longer close them: they stay in the pool and you withdraw them yourself.",
 ] as const;
-/** GRID-SPEC 0 (G2), 4.4: the gas the grid's own contract calls pay, asked for at funding; the funding readiness still counts USDC only. */
-export const GRID_FUNDING_ETH_LINE = "Also send about 0.0005 ETH on Base to this address: the wallet pays the gas of its grid positions itself.";
+/** GRID-SPEC 0 (G2), 4.4; HIRE-FLOW-SPEC 2.5 (HF-D1, HF-D2): the gas the grid's own contract calls pay, read and required at funding. */
+export const GRID_FUNDING_ETH_LINE = "Also send 0.0005 ETH on Base to this address: the wallet pays the gas of its grid positions itself.";
 const LP_TERM_LINES = [
   "At the end of the term or on Remove, the agent withdraws the LP position and leaves both assets in your Bankr Wallet.",
   "If you revoke the key at bankr.bot before the position is closed, you may need to withdraw it yourself.",
 ] as const;
-/** Audit L8: the owner's confirmation of that send, which the funding step requires while the plane's facts carry no ETH balance (addendum A3). */
-export const GRID_FUNDING_ETH_CONFIRM = "I sent at least 0.0001 ETH (about 0.0005 ETH) on Base to this address. 4lpha checks it again before the agent starts.";
 const PORTFOLIO_INTERVALS: Readonly<Record<number, string>> = { 14400: "4 h", 28800: "8 h", 43200: "12 h", 86400: "day" };
 const mono: React.CSSProperties = { font: "var(--weight-regular) var(--text-xs)/1.4 var(--font-mono)", color: "var(--text-subtle)" };
 const body: React.CSSProperties = { font: "var(--weight-regular) var(--text-sm)/1.55 var(--font-sans)", color: "var(--text-muted)", margin: 0, textWrap: "pretty" };
@@ -87,16 +85,16 @@ function Spinner() {
   return <span className="fl-aw-spin" aria-hidden="true" style={{ width: 13, height: 13, borderRadius: 999, border: "1.5px solid var(--line-2)", borderTopColor: "var(--warn)", display: "inline-block", flex: "0 0 auto", animation: "flAwSpin 0.9s linear infinite" }} />;
 }
 
-function FundRow({ asset, have, need, first, exact = false, confirmed = false }: { asset: "USDC" | "ETH"; have: bigint | null; need: bigint; first: boolean; exact?: boolean; confirmed?: boolean }) {
+function FundRow({ asset, have, need, first, exact = false }: { asset: "USDC" | "ETH"; have: bigint | null; need: bigint; first: boolean; exact?: boolean }) {
   const ok = have !== null && have >= need;
-  const ready = ok || confirmed;
+  const ready = ok;
   const display = (amount: bigint) => exact ? formatUnits(amount, 18) : agenticUiString(amount);
   return <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) auto", gap: 12, alignItems: "center", padding: "12px 14px", borderTop: first ? "none" : "1px solid var(--line-1)" }}>
     <span style={{ display: "grid", gap: 5 }}>
       <span style={{ display: "flex", alignItems: "center", gap: 8 }}><Dot color={ready ? "var(--profit)" : "var(--loss)"} /><span style={label}>{asset}</span></span>
       <span style={mono}>Balance: <b style={{ color: "var(--ink-1)" }}>{have === null ? "unavailable" : `${display(have)} ${asset}`}</b> · need <b style={{ color: "var(--ink-1)" }}>{display(need)} {asset}</b></span>
     </span>
-    {ready ? <span style={{ display: "flex", alignItems: "center", gap: 6, ...mono, color: "var(--profit)" }}><Icon name="success" size={13} />{ok ? "FUNDED" : "CONFIRMED"}</span>
+    {ready ? <span style={{ display: "flex", alignItems: "center", gap: 6, ...mono, color: "var(--profit)" }}><Icon name="success" size={13} />FUNDED</span>
       : <span style={{ display: "flex", alignItems: "center", gap: 7, ...mono, color: "var(--warn)" }}><Spinner />WAITING</span>}
   </div>;
 }
@@ -120,16 +118,18 @@ function ConnectFundingWallet() {
   return <Button variant="secondary" size="sm" disabled={!openConnectModal} onClick={openConnectModal}>Connect wallet</Button>;
 }
 
-function AgenticFunding({ wallet, amount, close, onSent }: { wallet: string; amount: bigint; close(): void; onSent(): void }) {
+function AgenticFunding({ wallet, amount, asset, close, onSent }: { wallet: string; amount: bigint; asset: "USDC" | "ETH"; close(): void; onSent(): void }) {
   const { address, chainId } = useAccount();
   const { switchChain } = useSwitchChain();
+  // HIRE-FLOW-SPEC 2.5 item 4: an ETH deficit (wei) goes through the modal's native send; USDC stays the lane amount.
+  const fixedAmount = asset === "ETH" ? { fixedDepositWei: amount } : { fixedDepositAsset: "USDC" as const, fixedDepositLane: amount };
   if (address === undefined || chainId !== BASE_CHAIN_ID) return <div role="alert" style={{ ...sunken, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", padding: "10px 12px" }}>
     <span style={{ ...body, color: "var(--ink-1)" }}>Connect an extension wallet on Base to send.</span>
     {address === undefined ? <ConnectFundingWallet /> : <Button variant="secondary" size="sm" onClick={() => switchChain({ chainId: BASE_CHAIN_ID })}>Switch to Base</Button>}
     <Button variant="ghost" size="sm" onClick={close}>Close funding</Button></div>;
   return <BaseFundsModal open onClose={close} initialTab="deposit" connectedAddress={address}
     wallet={{ address: wallet, custodyModel: "self-eoa", depositable: true, source: "declared", availableUsdMicros: null, deployedUsdMicros: null, deployedReason: "declared" }}
-    fixedDepositAsset="USDC" fixedDepositLane={amount}
+    {...fixedAmount}
     onDepositSubmitted={() => { onSent(); close(); }} />;
 }
 
@@ -137,15 +137,17 @@ function clock(ms: number): string {
   return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 }
 
-export function AgenticDeployModal({ settings, lendingPreview, go, blockedReason, onClose, label: agentLabel = "Trading Agent", color = "var(--cat-yield)", portfolioSymbols }: {
+export function AgenticDeployModal({ settings, lendingPreview, go, blockedReason, onClose, label: agentLabel = "Trading Agent", color = "var(--cat-yield)", portfolioSymbols, initialTerm, initialAction }: {
   settings: TradeSettings; go(route: string): void; blockedReason?: string | null; onClose(): void;
+  /** HIRE-FLOW-SPEC 5.3: a Hire Now copy's term, and an AI hire's term-end choice; every other mode keeps "keep". */
+  initialTerm?: 7 | 30 | undefined; initialAction?: "keep" | "sell-all" | undefined;
   lendingPreview?: LendingPreview | null;
   /** Smart Portfolio: the basket's tickers in the signed row order, for the review line. */ portfolioSymbols?: readonly string[] | undefined;
   label?: string; color?: string;
 }) {
   const [step, setStep] = React.useState(1);
   const [hidden, setHidden] = React.useState(false);
-  const [term, setTerm] = React.useState<7 | 30>(7);
+  const [term, setTerm] = React.useState<7 | 30>(initialTerm ?? 7);
   // A Schedule buy never sells: it keeps its holdings at term end, so there is no choice to make.
   const schedule = settings.tradeMode === "schedule";
   // A portfolio holds a basket and keeps it at term end too. PORTFOLIO-SPEC 9.1, 11.1 (P5-D4): on Base it pays no keep-alive budget.
@@ -159,7 +161,7 @@ export function AgenticDeployModal({ settings, lendingPreview, go, blockedReason
   const borrower = settings.lendingBorrower;
   const rawCalls = grid || lp || lending;
   const [repayAcknowledged, setRepayAcknowledged] = React.useState(false);
-  const [action, setAction] = React.useState<"keep" | "sell-all" | null>(schedule || portfolio || dca || rawCalls ? "keep" : null);
+  const [action, setAction] = React.useState<"keep" | "sell-all" | null>(schedule || portfolio || dca || rawCalls ? "keep" : initialAction ?? null);
   // AGENTIC-MEME-STOCKS-SPEC 9.4: AI Trade with Agentic custody offers a paper meme strategy (flag on); it sells all at term end and has its own sizing inputs.
   const [strategy, setStrategy] = React.useState<"stocks" | "meme">("stocks");
   const meme = agenticMemeEnabled && !schedule && !portfolio && !dca && !rawCalls && strategy === "meme";
@@ -179,7 +181,9 @@ export function AgenticDeployModal({ settings, lendingPreview, go, blockedReason
   const [error, setError] = React.useState<string | null>(null);
   const [gateFailures, setGateFailures] = React.useState<readonly AgenticGateRow[]>([]);
   const [hireReason, setHireReason] = React.useState<string | null>(null);
-  const [funding, setFunding] = React.useState<{ amount: bigint } | null>(null);
+  const [funding, setFunding] = React.useState<{ amount: bigint; asset: "USDC" | "ETH" } | null>(null);
+  // HIRE-FLOW-SPEC 2.5 item 7 (HF-D4): the time of the last failed funding check, cleared by the next good one.
+  const [checkFailedAt, setCheckFailedAt] = React.useState<number | null>(null);
   const [copied, setCopied] = React.useState(false);
   const [depositSent, setDepositSent] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
@@ -255,23 +259,21 @@ export function AgenticDeployModal({ settings, lendingPreview, go, blockedReason
   const deficit = (): bigint => { const value = have(); return value === null ? 0n : need - value; };
   // A paper meme hire needs no funding (9.1).
   const funded = meme || (() => { const value = have(); return value !== null && value >= need; })();
-  // Audit L8, GRID-SPEC 4.4 (G2): a grid hire also needs ETH for its contract calls' gas, at least the plane's `eth` row floor (0.0001 ETH).
-  // The pairing facts carry no ETH (addendum A3), so the funding step asks the owner to confirm the send; if a plane ever adds the grid
-  // facts there, their ETH balance decides instead. The plane's `eth` row still checks it at the hire.
-  const [ethSent, setEthSent] = React.useState(false);
+  // GRID-SPEC 4.4 (G2), HIRE-FLOW-SPEC 2.5 (HF-D1, HF-D2): a grid, LP or Health Guard hire also needs ETH for its contract calls' gas. The
+  // plane's funding facts carry the wallet's ETH (`ethWei`, the same `latest` block as USDC); only that reading can enable Next, there is
+  // no owner confirmation. The plane's `eth` row (grid, LP) and lending admission still check it at the hire.
   const [freshLendingPreview, setFreshLendingPreview] = React.useState<LendingPreview | null>(null);
-  const [lendingGasConfirmedWei, setLendingGasConfirmedWei] = React.useState<bigint | null>(null);
   const facts = state?.facts ?? null;
-  const observedEth = facts?.grid?.ethWei;
+  const observedEth = facts !== null && "ethWei" in facts && facts.ethWei !== undefined ? facts.ethWei : facts?.grid?.ethWei;
   const ethRaw = rawCalls && observedEth !== undefined && (lending ? lendingUint(observedEth) : /^\d+$/u.test(observedEth)) ? BigInt(observedEth) : null;
   const updateGasPreview = React.useCallback((observed: LendingPreview) => {
     setFreshLendingPreview(current => current === null || current.borrower !== observed.borrower || BigInt(current.observationBlock) <= BigInt(observed.observationBlock) ? observed : current);
   }, []);
   const gasPreview = freshLendingPreview ?? lendingPreview;
   const requiredLendingGasWei = lendingGasMinimumWei(gasPreview, settings.lendingRescueCount);
-  const lendingConfirmed = requiredLendingGasWei !== null && lendingGasConfirmedWei !== null && lendingGasConfirmedWei >= requiredLendingGasWei;
-  const ethOk = !rawCalls || (lending ? requiredLendingGasWei !== null && (ethRaw === null ? lendingConfirmed : ethRaw >= requiredLendingGasWei)
-    : ethRaw !== null ? ethRaw >= GRID_HIRE_MIN_ETH_WEI : ethSent);
+  const ethNeed = !rawCalls ? null : lending ? requiredLendingGasWei : GRID_HIRE_MIN_ETH_WEI;
+  const ethOk = !rawCalls || ethNeed !== null && ethRaw !== null && ethRaw >= ethNeed;
+  const ethDeficit = ethNeed === null || ethOk ? 0n : ethNeed - (ethRaw ?? 0n);
   const wallet = state?.walletAddress ?? null;
   React.useEffect(() => {
     if (!lending || step !== 3 || !lendingAddress(borrower)) return;
@@ -281,7 +283,7 @@ export function AgenticDeployModal({ settings, lendingPreview, go, blockedReason
     }, () => undefined);
     return () => controller.abort();
   }, [lending, step, borrower, updateGasPreview]);
-  // Manual and automatic checks can coincide while the RPCs are reading the same safe block.
+  // Manual and automatic checks can coincide while the RPCs are reading the same latest block (HIRE-FLOW-SPEC 2.1).
   const pendingCheck = React.useRef<{ id: string; result: Promise<AgenticPairing> } | null>(null);
   const checkPairing = React.useCallback((id: string) => {
     if (pendingCheck.current?.id === id) return pendingCheck.current.result;
@@ -291,20 +293,25 @@ export function AgenticDeployModal({ settings, lendingPreview, go, blockedReason
     pendingCheck.current = { id, result };
     return result;
   }, []);
-  const stillNeedsFunds = !funded || lending && ethRaw !== null && !ethOk;
+  // HIRE-FLOW-SPEC 2.5 item 5: the automatic check runs while USDC, or the ETH a raw-call mode needs, is short.
+  const stillNeedsFunds = !funded || !ethOk;
   React.useEffect(() => {
     if (step !== 3 || pairing === null || started !== null || terminal || !stillNeedsFunds) return;
     let active = true;
-    const timer = setInterval(() => { if (pendingCheck.current !== null) return; void checkPairing(pairing.pairingId).then(value => { if (active) { setState(value); setNow(Date.now()); } }).catch(() => undefined); }, 3_000);
+    const timer = setInterval(() => { if (pendingCheck.current !== null) return; void checkPairing(pairing.pairingId).then(value => { if (active) { setState(value); setNow(Date.now()); setCheckFailedAt(null); } })
+      .catch(() => { if (active) setCheckFailedAt(Date.now()); }); }, 3_000);
     return () => { active = false; clearInterval(timer); };
   }, [step, pairing, started, terminal, stillNeedsFunds, checkPairing]);
   const refreshFacts = () => void run(async () => {
     const readPairing = checkPairing(pairing!.pairingId);
-    if (lending && lendingAddress(borrower)) {
-      const [nextPairing, observed] = await Promise.all([readPairing, readLendingPreview(borrower, modal.current?.signal)]);
-      setState(nextPairing);
-      updateGasPreview(observed);
-    } else setState(await readPairing);
+    try {
+      if (lending && lendingAddress(borrower)) {
+        const [nextPairing, observed] = await Promise.all([readPairing, readLendingPreview(borrower, modal.current?.signal)]);
+        setState(nextPairing);
+        updateGasPreview(observed);
+      } else setState(await readPairing);
+      setCheckFailedAt(null);
+    } catch (error) { setCheckFailedAt(Date.now()); throw error; }
     setNow(Date.now());
   });
   // The connect answer starts the existing poll; its state stands in until the first poll answers.
@@ -315,11 +322,10 @@ export function AgenticDeployModal({ settings, lendingPreview, go, blockedReason
     }
     setError(null);
     setRepayAcknowledged(false);
-    setLendingGasConfirmedWei(null);
     setPairing(answer); setState({ state: answer.state, walletAddress: answer.walletAddress, codeAttemptsLeft: 0, facts: null,
       continuationDeadlineMs: answer.continuationDeadlineMs, failure: null }); setNow(Date.now());
   };
-  const resetPairing = () => { setPairing(null); setState(null); setError(null); setGateFailures([]); setHireReason(null); setFunding(null); setCopied(false); setEthSent(false); setLendingGasConfirmedWei(null); setRepayAcknowledged(false); setHireRunId(crypto.randomUUID()); setStep(2); };
+  const resetPairing = () => { setPairing(null); setState(null); setError(null); setGateFailures([]); setHireReason(null); setFunding(null); setCopied(false); setCheckFailedAt(null); setRepayAcknowledged(false); setHireRunId(crypto.randomUUID()); setStep(2); };
   const deployBlocked = busy || action === null || !!blockedReason || gate === null || gate.rows.some(r => r.state === "FAIL") || !ethOk
     || lending && (!repayAcknowledged || wallet === null || pairing === null || wallet.toLowerCase() !== pairing.walletAddress.toLowerCase() || wallet.toLowerCase() === borrower?.toLowerCase());
 
@@ -366,7 +372,7 @@ export function AgenticDeployModal({ settings, lendingPreview, go, blockedReason
           if (!fresh.supported || !fresh.giverEnabled) throw new Error("Wallet A's loan or Aave Giver could not be verified. Check wallet A again.");
           const freshGas = lendingGasMinimumWei(fresh, settings.lendingRescueCount);
           updateGasPreview(fresh);
-          if (freshGas === null || (ethRaw ?? lendingGasConfirmedWei ?? 0n) < freshGas) {
+          if (freshGas === null || (ethRaw ?? 0n) < freshGas) {
             setStep(3);
             setRepayAcknowledged(false);
             throw new Error(freshGas === null ? "The current ETH estimate is unavailable. Check Funds again." : "The ETH minimum increased. Review wallet B's gas funding before continuing.");
@@ -513,13 +519,14 @@ export function AgenticDeployModal({ settings, lendingPreview, go, blockedReason
           </section>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {/* D19: the send stays offered while a deficit shows, as on BSC. */}
-            {!meme && deficit() > 0n ? <Button variant="secondary" size="sm" icon={<Icon name="wallet" size={13} />} onClick={() => setFunding({ amount: deficit() })}>Send USDC from extension wallet</Button> : null}
+            {!meme && deficit() > 0n ? <Button variant="secondary" size="sm" icon={<Icon name="wallet" size={13} />} onClick={() => setFunding({ amount: deficit(), asset: "USDC" })}>Send USDC from extension wallet</Button> : null}
+            {/* HIRE-FLOW-SPEC 2.5 item 4: the ETH send, offered while the ETH reading is below its need (or unread). */}
+            {ethDeficit > 0n ? <Button variant="secondary" size="sm" icon={<Icon name="wallet" size={13} />} onClick={() => setFunding({ amount: ethDeficit, asset: "ETH" })}>Send ETH from extension wallet</Button> : null}
             <Button variant="secondary" size="sm" icon={<Icon name="refresh" size={13} />} disabled={busy} onClick={refreshFacts}>Check Funds</Button>
           </div>
           {meme ? <p role="status" style={{ ...body, color: "var(--ink-1)" }}>{AGENTIC_MEME_COPY.noFunding}</p> : <div style={sunken}>
             <FundRow asset="USDC" have={have()} need={need} first exact={lending} />
-            {lending && requiredLendingGasWei !== null ? <FundRow asset="ETH" have={ethRaw} need={requiredLendingGasWei} first={false} exact confirmed={ethRaw === null && lendingConfirmed} />
-              : !lending && rawCalls && ethRaw !== null ? <FundRow asset="ETH" have={ethRaw} need={GRID_HIRE_MIN_ETH_WEI} first={false} /> : null}
+            {rawCalls && ethNeed !== null ? <FundRow asset="ETH" have={ethRaw} need={ethNeed} first={false} exact={lending} /> : null}
           </div>}
           {lending ? <div style={{ display: "grid", gap: 6 }}>
             <p style={body}>Wallet B needs {formatUnits(need, 18)} USDC on Base for its rescue reserve.</p>
@@ -528,17 +535,11 @@ export function AgenticDeployModal({ settings, lendingPreview, go, blockedReason
               <p style={mono}>Estimated at Base block {gasPreview?.observationBlock}. The guard checks gas again before accepting the hire.</p>
             </>}
           </div>
-            : rawCalls ? <p data-testid={lp ? "lp-funding-eth" : "grid-funding-eth"} style={{ ...body, color: "var(--ink-1)" }}>{lp ? "Also send about 0.0005 ETH on Base to this address: the wallet pays gas for its LP position." : GRID_FUNDING_ETH_LINE}</p> : null}
-          {lending && ethRaw === null && requiredLendingGasWei !== null ? <label data-testid="lending-funding-eth-confirm" style={{ ...sunken, display: "flex", gap: 10, alignItems: "flex-start", padding: "10px 12px", cursor: "pointer" }}>
-            <input type="checkbox" checked={lendingConfirmed} onChange={e => setLendingGasConfirmedWei(e.target.checked ? requiredLendingGasWei : null)} />
-            <span style={{ ...body, fontSize: "var(--text-xs)", color: "var(--ink-1)" }}>I funded wallet B with at least {formatUnits(requiredLendingGasWei, 18)} ETH on Base.</span>
-          </label> : !lending && rawCalls && ethRaw === null ? <label data-testid={lp ? "lp-funding-eth-confirm" : "grid-funding-eth-confirm"} style={{ ...sunken, display: "flex", gap: 10, alignItems: "flex-start", padding: "10px 12px", cursor: "pointer" }}>
-            <input type="checkbox" checked={ethSent} onChange={e => setEthSent(e.target.checked)} aria-label={GRID_FUNDING_ETH_CONFIRM} />
-            <span style={{ ...body, fontSize: "var(--text-xs)", color: "var(--ink-1)" }}>{GRID_FUNDING_ETH_CONFIRM}</span>
-          </label> : null}
-          {funding !== null ? <AgenticFunding wallet={wallet} amount={funding.amount} close={() => setFunding(null)} onSent={() => { setDepositSent(true); refreshFacts(); }} /> : null}
-          {depositSent && !funded ? <span role="status" style={{ display: "flex", alignItems: "center", gap: 7, ...body }}><Spinner />Deposit sent. Waiting for it to land in the Bankr Wallet.</span> : null}
-          <span style={mono}>Send funds from any wallet, exchange or extension wallet. Checks read {state?.facts ? clock(state.facts.balancesAtMs ?? state.facts.readAtMs) : "time unavailable"}. Checking every 3 seconds while waiting for Base confirmation.</span>
+            : rawCalls ? <p data-testid={lp ? "lp-funding-eth" : "grid-funding-eth"} style={{ ...body, color: "var(--ink-1)" }}>{lp ? "Also send 0.0005 ETH on Base to this address: the wallet pays gas for its LP position." : GRID_FUNDING_ETH_LINE}</p> : null}
+          {funding !== null ? <AgenticFunding wallet={wallet} amount={funding.amount} asset={funding.asset} close={() => setFunding(null)} onSent={() => { setDepositSent(true); refreshFacts(); }} /> : null}
+          {depositSent && (!funded || !ethOk) ? <span role="status" style={{ display: "flex", alignItems: "center", gap: 7, ...body }}><Spinner />Deposit sent. Waiting for it to land in the Bankr Wallet.</span> : null}
+          {checkFailedAt !== null ? <span role="alert" data-testid="funding-check-failed" style={{ ...mono, color: "var(--warn)" }}>Last check failed at {clock(checkFailedAt)}. Retrying.</span> : null}
+          <span style={mono}>Send funds from any wallet, exchange or extension wallet. Checks read {state?.facts ? clock(state.facts.balancesAtMs ?? state.facts.readAtMs) : "time unavailable"} at the latest Base block. Checking every 3 seconds.</span>
         </> : null}
 
         {started === null && step === 4 && !terminal && gate !== null ? <>

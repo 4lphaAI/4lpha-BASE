@@ -21,7 +21,7 @@ import { BASE_USDC_ICON, baseStockIcon } from "@/lib/baseStockIcons";
 import { relativeTime } from "@/lib/exec/agent-detail";
 import { gridModelLabel } from "@/lib/grid/economics";
 import type { Candle } from "@/lib/market-data";
-import { GRID_CHART_INTERVALS, GRID_CLOSE_REASON_TEXT, gridBand, gridBpsText, gridCandlesSince, gridChartLines, gridChartMarkers, gridFillPrice,
+import { GRID_CHART_INTERVALS, GRID_CLOSE_REASON_TEXT, gridBand, gridBpsText, gridChartLines, gridChartMarkers, gridFillPrice,
   gridHeldLegText, gridLaneUsdcText, gridOrderDetail, gridOrderOutcome, gridPercentText, gridUsdcText,
   type GridChartInterval, type GridPublicView, type GridRung } from "@/lib/agenticGrid";
 
@@ -125,9 +125,9 @@ export function GridPublicBody({ grid, wallet, capitalLane, hireStartedAtMs, ref
   };
   const feed = [...grid.fills].sort((a, b) => b.atMs - a.atMs);
   const lane = `REQUOTES ${grid.lanes.shiftsLast24h}/${grid.lanes.shiftsPerDay} IN 24H${grid.lanes.nextAllowedAtMs !== null && grid.lanes.nextAllowedAtMs > now ? ` · NEXT AFTER ${new Date(grid.lanes.nextAllowedAtMs).toISOString().slice(11, 16)} UTC` : ""}`;
-  const loaded = useGridCandles(grid.pool, chartInterval, showCharts && tab === "Overview");
-  const candles = React.useMemo(() => gridCandlesSince(loaded, hireStartedAtMs, chartInterval), [loaded, hireStartedAtMs, chartInterval]);
-  const markers = React.useMemo(() => gridChartMarkers(candles, grid.fills), [candles, grid.fills]);
+  // HIRE-FLOW-SPEC 3 (HF-D5): the whole loaded window, so the pool's history before the hire shows, with a marker on the hire's candle.
+  const candles = useGridCandles(grid.pool, chartInterval, showCharts && tab === "Overview");
+  const markers = React.useMemo(() => gridChartMarkers(candles, grid.fills, hireStartedAtMs), [candles, grid.fills, hireStartedAtMs]);
   const priceLines = React.useMemo(() => gridChartLines(grid), [grid]);
   const orders = grid.orders ?? [];
   const shownOrders = orders.filter((order) => runFilter === "All" || (runFilter === "Succeeded" ? gridOrderOutcome(order) === "succeeded" : gridOrderOutcome(order) === "failed"));
@@ -159,7 +159,7 @@ export function GridPublicBody({ grid, wallet, capitalLane, hireStartedAtMs, ref
           </>}>
             <div style={{ padding: "14px 16px 10px", display: "block" }}>
               {/* Supplied candles always (never undefined), so the chart itself requests nothing. */}
-              <MarketChart kind="pool" address={grid.pool} title={pair} candles={candles} markers={markers} priceLines={priceLines} embedded height={200} />
+              <MarketChart kind="pool" address={grid.pool} title={pair} candles={candles} markers={markers} priceLines={priceLines} embedded height={200} fitPriceLines />
               <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8, ...mono }}>
                 {chartAxis(candles).map((time, index) => <span key={index}>{time}</span>)}
               </div>

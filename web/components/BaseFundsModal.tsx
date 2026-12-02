@@ -445,7 +445,8 @@ function DepositTab(props: {
         ? depositAsset === "USDC" ? "The connected wallet's USDC balance, ETH gas balance, and gas price must be readable." : "The connected wallet balance could not be read."
         : depositAsset === "USDC" && gasReserve !== null && balanceWei !== undefined && balanceWei < gasReserve ? `Keep ${formatBnb(gasReserve, 8)} ETH for the USDC transfer gas.` : "The connected wallet holds no amount available to deposit."}
           onPick={(value) => { setAmount(depositAsset === "USDC" ? formatAtomic(value, USDT_DEPOSIT_DECIMALS) : formatWeiAsBnb(value)); setInvalid(null); }} />
-      : <p style={BODY}>This is the amount the hire needs: the USDC still missing from the agent capital. It is not editable here.</p>}
+      // HIRE-FLOW-SPEC 2.5 item 4 (audit H03): a fixed ETH amount is the gas the hire still needs, not capital.
+      : <p style={BODY}>{depositAsset === "ETH" ? "This is the amount the hire needs: the ETH still missing for the gas of its contract calls." : "This is the amount the hire needs: the USDC still missing from the agent capital."} It is not editable here.</p>}
 
     <Input mono suffix={depositAsset} value={amount} inputMode="decimal" placeholder={depositAsset === "USDC" ? "20" : "0.05"} readOnly={fixedAny}
       onChange={(event: { target: { value: string } }) => { if (fixedAny) return; setAmount(event.target.value); setInvalid(null); }}

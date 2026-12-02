@@ -30,6 +30,7 @@ import { BaseGridPoolSection } from "@/components/deploy/BaseGridPoolSection";
 import { BaseGridDeploy } from "@/components/deploy/BaseGridDeploy";
 import { useBaseLpMarket } from "@/components/deploy/useBaseLpMarket";
 import { BASE_LENDING_DEPLOY_ENABLED, BASE_LP_DEPLOY_ENABLED } from "@/lib/baseCatalogueIds";
+import { gridFormValues, healthFormValues, lpFormValues, takeHireCopy, tradingFormValues, type HireCopy } from "@/lib/hireCopy";
 import { BaseLendingGuardedAccount } from "@/components/deploy/BaseLendingGuardedAccount";
 import { BaseLendingDeploy } from "@/components/deploy/BaseLendingDeploy";
 import { suggestBaseLendingRepay } from "@/lib/agenticLending";
@@ -1835,11 +1836,28 @@ function BaseLpDeployScreen({ go }) {
   };
   const selected = BASE_PINNED_STOCKS.find((token) => token.address === stock);
   const { market, loading } = useBaseLpMarket(stock);
+  // HIRE-FLOW-SPEC 5.3 (HF-D7): a Hire Now copy fills the form once on mount; its signed range waits for the pool's tick below.
+  const copiedRange = React.useRef(null);
+  const [hireCopy, setHireCopy] = React.useState(null);
+  React.useEffect(() => {
+    const copy = takeHireCopy("lp");
+    setHireCopy(copy);
+    if (copy === null) return;
+    const lp = lpFormValues(copy.settings);
+    copiedRange.current = lp.stock === null || lp.range === null ? null : { stock: lp.stock, ...lp.range };
+    setStock(lp.stock);
+    setValues({ ...BASE_LP_DEFAULTS, ...lp.values, minPrice: "", maxPrice: "", rangeStock: null });
+  }, []);
   React.useEffect(() => {
     if (market === null || values.rangeStock === stock) return;
-    // The Custom form's 1,000-tick initial band is anchored once on selecting a pool.
-    const lowerTick = snapTickDown(market.tick - LP_OPEN_WIDTH_TICKS / 2, LP_SPACING);
-    const upperTick = snapTickUp(market.tick + LP_OPEN_WIDTH_TICKS / 2, LP_SPACING);
+    // The Custom form's 1,000-tick initial band is anchored once on selecting a pool. A copied range is kept when it still straddles the
+    // current tick; otherwise its width is re-centred on the tick (HIRE-FLOW-SPEC 5.3), so the form opens on a range it can sign.
+    const copied = copiedRange.current !== null && copiedRange.current.stock === stock ? copiedRange.current : null;
+    copiedRange.current = null;
+    const width = copied === null ? LP_OPEN_WIDTH_TICKS : copied.tickUpper - copied.tickLower;
+    const straddles = copied !== null && copied.tickLower <= market.tick && market.tick < copied.tickUpper;
+    const lowerTick = straddles ? copied.tickLower : snapTickDown(market.tick - width / 2, LP_SPACING);
+    const upperTick = straddles ? copied.tickUpper : snapTickUp(market.tick + width / 2, LP_SPACING);
     setValues((previous) => ({ ...previous, rangeStock: stock, minPrice: lpPriceText(upperTick), maxPrice: lpPriceText(lowerTick) }));
   }, [market, stock, values.rangeStock]);
   const spot = market === null ? null : lpSpotPrice(market);
@@ -1937,7 +1955,7 @@ function BaseLpDeployScreen({ go }) {
         </div>
         {blocked === null ? null : <p role="status" data-testid="lp-blocked">{blocked}</p>}
       </div>
-      <BaseGridDeploy settings={settings} blockedReason={blocked} label={active.label} color={active.color} go={go} />
+      <BaseGridDeploy settings={settings} blockedReason={blocked} label={active.label} color={active.color} go={go} initialTerm={hireCopy?.termDays} />
     </section>
   </div>;
 }
@@ -2165,6 +2183,35 @@ function LegacyDeployAgentScreen({ kind, go }) {
     } catch {
       window.localStorage.removeItem("4lpha:trade-redeploy:v1");
     }
+  }, [id]);
+
+  // HIRE-FLOW-SPEC 5.3 (HF-D7): a Hire Now copy of a running agent, taken once on entering its kind, after the reset effect above, so the
+  // reset cannot overwrite it. The capital counts as typed (the floor machinery keeps it) and every form validation still applies.
+  const [hireCopy, setHireCopy] = React.useState<HireCopy | null>(null);
+  React.useEffect(() => {
+    const kind = id === "trading" ? "trading" : baseGrid ? "grid" : baseLending ? "health" : null;
+    const copy = kind === null ? null : takeHireCopy(kind);
+    setHireCopy(copy);
+    if (copy === null) return;
+    capitalTouched.current = true;
+    restoredCapital.current = true;
+    if (copy.kind === "trading") {
+      setPreset("tradfi");
+      setValues(baseRestored({ ...defaults(id, "tradfi"), ...tradingFormValues(copy.settings) }));
+    } else if (copy.kind === "grid") {
+      const grid = gridFormValues(copy.settings);
+      setPreset(grid.preset);
+      setValues({ ...defaults(id, grid.preset), ...grid.values });
+      setGridStock(grid.stock);
+    } else {
+      const health = healthFormValues(copy.settings);
+      const presetId = PRESETS.health.find((p) => Number(p.set.trigger) === Number(health.trigger) && Number(p.set.target) === Number(health.target)
+        && Number(p.set.reservePct) === Number(health.reservePct))?.id ?? DEFAULT_PRESET.health;
+      repayTouched.current = true;
+      setPreset(presetId);
+      setValues({ ...defaults(id, presetId), ...health });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
   React.useEffect(() => {
@@ -2665,7 +2712,7 @@ function LegacyDeployAgentScreen({ kind, go }) {
         {baseGrid ? (
           // GRID-SPEC 11, GRID-INTERFACE 1: the Base grid hire is the Bankr pop-up of the trade modes (the DCA branch is the model). The
           // BSC HireGridDeploy (Altana session, hire preview, resume) is not mounted.
-          <BaseGridDeploy settings={gridSettings} blockedReason={baseGridBlockedReason} label={active.label} color={active.color} go={go} />
+          <BaseGridDeploy settings={gridSettings} blockedReason={baseGridBlockedReason} label={active.label} color={active.color} go={go} initialTerm={hireCopy?.termDays} />
         ) : id === "grid" ? (
           <HireGridDeploy
             mode={mode}
@@ -2719,7 +2766,7 @@ function LegacyDeployAgentScreen({ kind, go }) {
           <>{tradeSettings.tradeMode === "schedule" || tradeSettings.tradeMode === "dca" && agenticDcaEnabled || !tradeSettings.tradeMode && agenticAiEnabled || tradeSettings.tradeMode === "portfolio" && agenticPortfolioEnabled ? <div style={{ display: "grid", gap: 14, marginTop: 26, paddingTop: 20, borderTop: "1px solid var(--line-1)" }}>
               {!walletPick && <Button variant="primary" size="lg" onClick={() => { setAgenticCustody(true); setWalletPick(true); }}>Deploy {active.label}</Button>}
             </div> : null}
-            {walletPick ? <AgenticDeployModal settings={tradeSettings} portfolioSymbols={tradfiSmart ? smartRows.map((row) => row.sym) : undefined} go={go} blockedReason={tradeBlockedReason} label={active.label} color={active.color}
+            {walletPick ? <AgenticDeployModal settings={tradeSettings} portfolioSymbols={tradfiSmart ? smartRows.map((row) => row.sym) : undefined} go={go} blockedReason={tradeBlockedReason} label={active.label} color={active.color} initialTerm={hireCopy?.termDays} initialAction={hireCopy !== null && hireCopy.settings.tradeMode === undefined ? hireCopy.termEndAction : undefined}
               onClose={() => { setWalletPick(false); setAgenticCustody(false); }} /> : null}</>
           ) : null
         ) : id === "lp" ? (
@@ -2761,7 +2808,7 @@ function LegacyDeployAgentScreen({ kind, go }) {
           <BaseLendingDeploy go={go} preview={lendingPreview} name={String(values.agentName ?? "Lending Agent")}
             capital={String(values.capital ?? "").replace(/,/gu, "")} trigger={String(values.trigger ?? "")} target={String(values.target ?? "")}
             liquidPercent={String(values.reservePct ?? "")} maxRepay={String(values.maxRepay ?? "")} cooldown={String(values.cooldown ?? "")}
-            rescueCount={String(values.rescueCount ?? "")} />
+            rescueCount={String(values.rescueCount ?? "")} initialTerm={hireCopy?.termDays} />
         ) : id === "health" ? (
           <HireLendingDeploy
             mode={mode}

@@ -35,7 +35,7 @@ export function bankrChecklist(dailyUsd: string, entryUsd: string, grid = false)
     { id: "C7", text: `The daily limit and the per-transaction limit are each at least ${entryUsd} USD (bankr.bot > Security).` },
     { id: "C8", text: "I passed the location check at bankr.bot in the last 30 days." },
     { id: "C9", text: "The key is read-write and Wallet API is on." },
-    { id: "G4", text: "The wallet holds about 0.0005 ETH on Base for the gas of its contract calls." },
+    { id: "G4", text: "The wallet will hold 0.0005 ETH on Base for the gas of its contract calls (the funding step checks it)." },
     { id: "G5", text: GRID_LEAKED_KEY },
   ];
   return [

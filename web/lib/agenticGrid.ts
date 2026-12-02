@@ -36,9 +36,9 @@ export const BASE_GRID_POOLS: Readonly<Record<string, string>> = {
 export const BASE_GRID_STOCKS: readonly { readonly symbol: string; readonly address: string; readonly pool: string }[] =
   BASE_PINNED_STOCKS.map((stock) => ({ symbol: stock.symbol, address: stock.address, pool: BASE_GRID_POOLS[stock.address] ?? "" }));
 
-/** GRID-SPEC 12: the hire gate's ETH floor (0.0001 ETH) and the amount the checklist and the funding step ask for (G2). */
-export const GRID_HIRE_MIN_ETH_WEI = 100_000_000_000_000n;
-export const GRID_FUNDING_ETH_TEXT = "about 0.0005 ETH";
+/** GRID-SPEC 12, HIRE-FLOW-SPEC 2.4 (HF-D2): the hire gate's ETH floor and the amount the funding step requires, one number (0.0005 ETH). */
+export const GRID_HIRE_MIN_ETH_WEI = 500_000_000_000_000n;
+export const GRID_FUNDING_ETH_TEXT = "0.0005 ETH";
 
 const LANE_PER_USDC_RAW = 10n ** 12n;
 
@@ -304,11 +304,6 @@ export function parseGridCandles(payload: unknown): Candle[] {
   return out.sort((a, b) => a.timestamp - b.timestamp);
 }
 
-/** BSC's chart starts at the arm; Base from the hire's start: the candle that contains it and every later one. */
-export function gridCandlesSince(candles: readonly Candle[], startMs: number | null, interval: GridChartInterval): Candle[] {
-  return startMs === null ? [...candles] : candles.filter((c) => c.timestamp + GRID_CHART_INTERVAL_MS[interval] > startMs);
-}
-
 /** BSC's BID and ASK lines: the open buy rung's fill price (its lower edge) and the open sell rung's (its upper edge). */
 export function gridChartLines(grid: Pick<GridPublicView, "rungs">): { price: number; color: string; title: string }[] {
   return (["buy", "sell"] as const).flatMap((side) => {
@@ -318,16 +313,23 @@ export function gridChartLines(grid: Pick<GridPublicView, "rungs">): { price: nu
   });
 }
 
-/** BSC `chartMarkers`: each fill on the candle that contains it; a fill outside the loaded window is not drawn (never snapped to an edge). */
-export function gridChartMarkers(rows: readonly Candle[], fills: GridPublicView["fills"]): { timestamp: number; side: "buy" | "sell" }[] {
+/**
+ * BSC `chartMarkers`: each fill on the candle that contains it; a fill outside the loaded window is not drawn (never snapped to an edge).
+ * HIRE-FLOW-SPEC 3 item 2: with `hireAtMs`, a `hire` marker on the candle that contains the hire, by the same rule.
+ */
+export function gridChartMarkers(rows: readonly Candle[], fills: GridPublicView["fills"], hireAtMs: number | null = null): { timestamp: number; side: "buy" | "sell" | "hire" }[] {
   if (rows.length === 0) return [];
   const first = rows[0]!.timestamp, last = rows[rows.length - 1]!.timestamp, step = rows.length > 1 ? (last - first) / (rows.length - 1) : 1;
-  return fills.flatMap((fill) => {
-    if (fill.atMs < first || fill.atMs >= last + step) return [];
+  const bucketOf = (atMs: number): number | null => {
+    if (atMs < first || atMs >= last + step) return null;
     let bucket = rows[0]!;
-    for (const row of rows) { if (row.timestamp <= fill.atMs) bucket = row; else break; }
-    return [{ timestamp: bucket.timestamp, side: fill.role }];
-  }).sort((a, b) => a.timestamp - b.timestamp);
+    for (const row of rows) { if (row.timestamp <= atMs) bucket = row; else break; }
+    return bucket.timestamp;
+  };
+  const events: { atMs: number; side: "buy" | "sell" | "hire" }[] = [...fills.map((fill) => ({ atMs: fill.atMs, side: fill.role })),
+    ...(hireAtMs === null ? [] : [{ atMs: hireAtMs, side: "hire" as const }])];
+  return events.flatMap((event) => { const timestamp = bucketOf(event.atMs); return timestamp === null ? [] : [{ timestamp, side: event.side }]; })
+    .sort((a, b) => a.timestamp - b.timestamp);
 }
 
 /* ── Texts (GRID-SPEC 9.1, 10; GRID-INTERFACE 4, 6) ─────────────────────────────────────────────────────────────────────── */

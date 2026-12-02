@@ -8,6 +8,7 @@ import {
   HistogramSeries,
   createChart,
   createSeriesMarkers,
+  type AutoscaleInfo,
   type IChartApi,
   type ISeriesApi,
   type ISeriesMarkersPluginApi,
@@ -34,7 +35,8 @@ export interface MarketChartPriceLine {
 
 export interface MarketChartMarker {
   readonly timestamp: number;
-  readonly side: "buy" | "sell";
+  /** HIRE-FLOW-SPEC 3 item 2: `hire` is a neutral circle below the bar ("Hire" unless `text` says otherwise). */
+  readonly side: "buy" | "sell" | "hire";
   /** Marker label; defaults to "B" / "S". */
   readonly text?: string;
 }
@@ -49,6 +51,8 @@ interface MarketChartProps {
   embedded?: boolean;
   height?: number;
   defaultInterval?: Timeframe;
+  /** HIRE-FLOW-SPEC 3 item 3: widen the price scale so every price line stays visible. Off by default (other charts keep their scale). */
+  fitPriceLines?: boolean;
 }
 
 // Lightweight Charts paints on a canvas and parses colours itself, so it understands
@@ -81,7 +85,7 @@ function measureWidth(container: HTMLDivElement): number {
   return width > 0 ? width : 600;
 }
 
-export function MarketChart({ kind, address, title, candles: suppliedCandles, markers = [], priceLines = [], embedded = false, height = 470, defaultInterval = "1m" }: MarketChartProps) {
+export function MarketChart({ kind, address, title, candles: suppliedCandles, markers = [], priceLines = [], embedded = false, height = 470, defaultInterval = "1m", fitPriceLines = false }: MarketChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
@@ -240,8 +244,16 @@ export function MarketChart({ kind, address, title, candles: suppliedCandles, ma
     const container = containerRef.current;
     if (!series || !container) return;
     for (const line of lineRefs.current) series.removePriceLine(line);
-    lineRefs.current = priceLines
-      .filter((line) => Number.isFinite(line.price) && line.price > 0)
+    const drawn = priceLines.filter((line) => Number.isFinite(line.price) && line.price > 0);
+    // HIRE-FLOW-SPEC 3 item 3: the library leaves price lines out of its autoscale, so a line outside the candles' range is never seen.
+    series.applyOptions({ autoscaleInfoProvider: !fitPriceLines || drawn.length === 0 ? undefined : (original: () => AutoscaleInfo | null): AutoscaleInfo | null => {
+      const info = original();
+      const prices = drawn.map((line) => line.price);
+      const low = Math.min(...prices), high = Math.max(...prices);
+      if (info === null || info.priceRange === null) return { priceRange: { minValue: low, maxValue: high } };
+      return { ...info, priceRange: { minValue: Math.min(info.priceRange.minValue, low), maxValue: Math.max(info.priceRange.maxValue, high) } };
+    } });
+    lineRefs.current = drawn
       .map((line) => series.createPriceLine({
         price: line.price,
         color: resolveColor(container, line.color),
@@ -250,17 +262,17 @@ export function MarketChart({ kind, address, title, candles: suppliedCandles, ma
         axisLabelVisible: true,
         title: line.title,
       }));
-  }, [priceLines, candles]);
+  }, [priceLines, candles, fitPriceLines]);
 
   useEffect(() => {
     // A marker older than the loaded window would be pinned to the left edge; it is not shown.
     const firstCandleMs = candles[0]?.timestamp ?? Number.NEGATIVE_INFINITY;
     markerSeriesRef.current?.setMarkers(markers.filter((marker) => marker.timestamp >= firstCandleMs).map((marker) => ({
       time: Math.floor(marker.timestamp / 1_000) as UTCTimestamp,
-      position: marker.side === "buy" ? "belowBar" : "aboveBar",
-      shape: marker.side === "buy" ? "arrowUp" : "arrowDown",
-      color: marker.side === "buy" ? "oklch(0.72 0.09 205)" : "#f0913a",
-      text: marker.text ?? (marker.side === "buy" ? "B" : "S"),
+      position: marker.side === "sell" ? "aboveBar" : "belowBar",
+      shape: marker.side === "buy" ? "arrowUp" : marker.side === "sell" ? "arrowDown" : "circle",
+      color: marker.side === "buy" ? "oklch(0.72 0.09 205)" : marker.side === "sell" ? "#f0913a" : "#a8b0bd",
+      text: marker.text ?? (marker.side === "buy" ? "B" : marker.side === "sell" ? "S" : "Hire"),
     })));
   }, [markers, candles]);
 
