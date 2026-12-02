@@ -185,7 +185,16 @@ export async function executeAgenticTrade(input: ExecuteTradeInput, deps: Agenti
     if (metadata.decimals !== 18 || multiplier < 10n ** 18n) return denied("AGENTIC_AMOUNT_UNREPRESENTABLE");
     // CORE-SPEC 5.4: an amount off its token's grid is refused before any row exists, never rounded.
     const onGrid = (t: Address): boolean => { try { baseToRaw(t, request.amountWei); return true; } catch { return false; } };
+    // Hotfix 2026-12-02 (operator: "sửa luôn phần swap mở lưới đọc USDC ở latest, hot fix thôi"): the opted-in Grid half swap reads its
+    // USDC by hash at the two RPCs' common `latest` block, as the funding step does (HIRE-FLOW-SPEC 2.1), instead of `finalized`, so a hire
+    // made right after its deposit opens without waiting about 20 minutes for finality. A failed read refuses; Bankr's swap still spends
+    // only what the wallet holds. Every other order, and a Grid hire without the opening-latest option, keeps the finalized read.
+    const gridArmLatestCash = deps.base !== undefined && options.gridArmLatest === true && request.side === "buy"
+      && hiredSettings !== undefined && isTradeGridSettings(hiredSettings) && deps.chain.fundingBalances !== undefined;
     async function spendBalance(t: Address): Promise<bigint | null> {
+      if (receiptHead === null && gridArmLatestCash && t === usdt) {
+        try { return (await deps.chain.fundingBalances!(W)).usdcLane; } catch { return null; }
+      }
       if (receiptHead === null) return chain.balance(W, t);
       try {
         const orders = await deps.store.orders(W), after = committedSwapBlock(orders);
