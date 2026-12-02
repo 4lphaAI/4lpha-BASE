@@ -274,10 +274,17 @@ export class AgenticPairings {
     }
     if (!matches) throw new Error("pairing_code_mismatch");
   }
-  /** FUNDING-READ-SPEC 2.2: the Base funding step and gate facts read USDC at `safe` when the chain offers it, else at `finalized` as before. */
-  private async fundingUsdc(W: Address): Promise<bigint> {
+  /**
+   * HIRE-FLOW-SPEC 2.1 (HF-D1, HF-D3): the Base funding step and gate facts read USDC (lane units) and ETH (wei) at one agreed
+   * `latest` block when the chain offers it, else through `balance` as before (BSC-shaped test chains).
+   */
+  private async fundingFacts(W: Address): Promise<{ usdtWei: string; ethWei: string }> {
     const chain = this.deps.chain;
-    return chain.fundingBalance === undefined ? await chain.balance(W, BASE_USDC) : await chain.fundingBalance(W, BASE_USDC);
+    if (chain.fundingBalances !== undefined) {
+      const read = await chain.fundingBalances(W);
+      return { usdtWei: read.usdcLane.toString(), ethWei: read.ethWei.toString() };
+    }
+    return { usdtWei: (await chain.balance(W, BASE_USDC)).toString(), ethWei: (await chain.balance(W, null)).toString() };
   }
   async facts(row: AgenticWallet, fence?: AgenticFence): Promise<AgenticFactsRead | BankrFactsRead> {
     if (row.walletAddress === null) throw new Error("pairing_not_verified");
@@ -296,12 +303,14 @@ export class AgenticPairings {
       const settings = row.hireParams?.settings;
       const lp = settings !== undefined && isTradeLpSettings(settings);
       const grid = settings !== undefined && (lp || isTradeGridSettings(settings)) ? await this.gridFacts(row) : undefined;
+      const funding = await this.fundingFacts(row.walletAddress);
       return { readAtMs: await this.deps.store.now(),
         status: me.kind !== "ok" || me.meta?.cls !== "ok" ? me.meta?.cls ?? "unreachable" : (me.data as { address?: unknown }).address === row.walletAddress ? "CONNECTED" : "wallet-mismatch",
         walletApi: quote.meta?.cls === "ok" ? "ok" : quote.kind === "cli-error" && quote.name === "BANKR_WALLET_API_OFF" ? "off" : "unavailable",
         agentApi: agentApi === "off" || agentApi === "on" ? agentApi : "unknown",
-        usdtWei: lp ? (BigInt(grid?.usdcRaw ?? "0") * baseLaneFactor(BASE_USDC)).toString() : (await this.fundingUsdc(row.walletAddress)).toString(),
-        ...(grid === undefined ? {} : { grid }) };
+        usdtWei: lp ? (BigInt(grid?.usdcRaw ?? "0") * baseLaneFactor(BASE_USDC)).toString() : funding.usdtWei,
+        // HIRE-FLOW-SPEC 2.2: the funding step's ETH, on every Base pairing; the hire gate's `eth` row still reads `grid` only.
+        ethWei: funding.ethWei, ...(grid === undefined ? {} : { grid }) };
     }
     const status = await this.deps.runner.run(["wallet", "status"], decryptAgenticSession(row, this.deps.masterKey));
     if (fence !== undefined && await this.deps.store.renewFence(fence) === null) throw new Error("agentic_wallet_busy");
@@ -350,15 +359,28 @@ export class AgenticPairings {
       // Binance reads stay cached for a minute; the two chain balances refresh every 10 s so a deposit shows up while the owner waits.
       const balanceCacheMs = "walletApi" in row.factsRead ? 2_000 : 10_000;
       if (now - (row.factsRead.balancesAtMs ?? row.factsRead.readAtMs) < balanceCacheMs || row.walletAddress === null) return row;
-      // CORE-SPEC 4.4: on Base only the USDC balance is refreshed (no BNB row).
-      if ("walletApi" in row.factsRead) return await this.deps.store.patchWallet(row, { factsRead: { ...row.factsRead,
-        usdtWei: (await this.fundingUsdc(row.walletAddress)).toString(), balancesAtMs: await this.deps.store.now() } }) ?? row;
+      // CORE-SPEC 4.4, HIRE-FLOW-SPEC 2.2: on Base the USDC and ETH balances are refreshed (no BNB row).
+      if ("walletApi" in row.factsRead) return await this.refreshFundingBalances(row);
       const usdtWei = (await this.deps.chain.balance(row.walletAddress, USDT_56)).toString(), bnbWei = (await this.deps.chain.balance(row.walletAddress, null)).toString();
       return await this.deps.store.patchWallet(row, { factsRead: { ...row.factsRead, usdtWei, bnbWei, balancesAtMs: await this.deps.store.now() } }) ?? row;
     }
-    const updated = await this.deps.store.patchWallet(row, { state: "paired", factsRead: await this.facts(row) });
+    let facts: AgenticFactsRead | BankrFactsRead;
+    try { facts = await this.facts(row); }
+    catch (error) {
+      // HIRE-FLOW-SPEC 2.3: on a paired Base pairing a failed full refresh (three Bankr reads) still refreshes the balances and keeps
+      // the older diagnostics with their own read time; the first finalize and the hire's gated read fail closed as before.
+      if (row.state !== "paired" || row.factsRead === null || !("walletApi" in row.factsRead) || row.walletAddress === null) throw error;
+      return await this.refreshFundingBalances(row);
+    }
+    const updated = await this.deps.store.patchWallet(row, { state: "paired", factsRead: facts });
     if (updated === null) throw new Error("pairing_conflict");
     return updated;
+  }
+  /** HIRE-FLOW-SPEC 2.2, 2.3: a Base pairing's balances only (USDC and ETH at one `latest` block), written with their own time. */
+  private async refreshFundingBalances(row: AgenticWallet): Promise<AgenticWallet> {
+    if (row.factsRead === null || !("walletApi" in row.factsRead) || row.walletAddress === null) throw new Error("pairing_not_ready");
+    const funding = await this.fundingFacts(row.walletAddress);
+    return await this.deps.store.patchWallet(row, { factsRead: { ...row.factsRead, ...funding, balancesAtMs: await this.deps.store.now() } }) ?? row;
   }
   async cleanup(row: AgenticWallet, reason: string): Promise<void> {
     if (row.state !== "cleaning") {

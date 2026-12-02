@@ -88,8 +88,11 @@ export type AgenticChain = {
    * the order given; null when `n < after`, when the two RPCs disagree, or on any throw. One valuation reads its cash and all its stocks here.
    */
   balancesFrom?(W: Address, tokens: readonly Address[], after: bigint, dependencies?: readonly BoundBlock[]): Promise<{ block: bigint; blockHash?: Hex; balances: readonly bigint[] } | null>;
-  /** FUNDING-READ-SPEC 2.1: the hire's funding balance always reads at `safe`. */
-  fundingBalance?(W: Address, token: Address): Promise<bigint>;
+  /**
+   * HIRE-FLOW-SPEC 2.1 (HF-D3, amending FUNDING-READ-SPEC 2.1): the hire's funding balances, USDC in lane units and ETH in wei,
+   * both read by hash at one common `latest` header of the two RPCs; any disagreement throws.
+   */
+  fundingBalances?(W: Address): Promise<{ usdcLane: bigint; ethWei: bigint; block: bigint }>;
 };
 /** One log of `entryPointLogs`, as both RPCs returned it. */
 export type AgenticChainLog = { address: Address; topics: readonly Hex[]; data: Hex; blockNumber: bigint; blockHash: Hex; transactionHash: Hex; logIndex: bigint };
@@ -306,9 +309,25 @@ export function createAgenticChain(rpcUrls: readonly string[], base?: BaseAgenti
         return { block: header.number, ...(headTag === "latest" ? { blockHash: header.hash } : {}), balances };
       } catch { return null; }
     },
-    async fundingBalance(W, token) {
-      const factor = baseLaneFactor(token), n = await block("safe");
-      return agree(await Promise.all(clients.map(c => c.readContract({ address: token, abi: ERC20, functionName: "balanceOf", args: [W], blockNumber: n })))) * factor;
+    // HIRE-FLOW-SPEC 2.1: the two RPCs' `safe` heads trailed `latest` by up to 115 s on 2026-12-02, so funding reads the agreed `latest`
+    // header (whatever this view's own tag), by hash, so neither RPC can answer from another block.
+    // Audit H01: the common header is the lower of the two `latest` heads, which both RPCs serve with one hash; the higher RPC is never
+    // asked for blocks above the lower one's head (a lagging node answers null there), and its `requireCanonical` read below still has
+    // to accept that hash as part of its own canonical chain.
+    async fundingBalances(W) {
+      const ids = await Promise.all(clients.map(c => c.getChainId()));
+      if (ids.some(id => id !== BASE_CHAIN_ID)) throw new Error("AGENTIC_RPC_DISAGREEMENT");
+      const heads = await Promise.all(clients.map(c => c.getBlock({ blockTag: "latest" })));
+      if (heads.some(h => typeof h.number !== "bigint" || h.hash == null)) throw new Error("AGENTIC_RPC_DISAGREEMENT");
+      const number = heads.reduce((n, h) => h.number! < n ? h.number! : n, heads[0]!.number!);
+      const header = await numberedBaseHeader(clients, number);
+      if (heads.some(h => h.number === number && h.hash!.toLowerCase() !== header.hash)) throw new Error("AGENTIC_RPC_DISAGREEMENT");
+      const factor = baseLaneFactor(BASE_USDC), pin = canonicalBlock(header.hash);
+      const [usdc, ethWei] = await Promise.all([
+        read(c => c.readContract({ address: BASE_USDC, abi: ERC20, functionName: "balanceOf", args: [W], ...pin })),
+        read(c => c.getBalance({ address: W, ...pin })),
+      ]);
+      return { usdcLane: usdc * factor, ethWei, block: header.number };
     },
     async anchor() {
       const ids = await Promise.all(clients.map(c => c.getChainId()));

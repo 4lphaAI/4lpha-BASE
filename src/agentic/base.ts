@@ -96,8 +96,11 @@ export const BANKR_TIMEOUTS_MS: Readonly<Record<string, number>> = {
   // GRID-SPEC 7.3, 12: the raw contract call of the grid lane.
   "wallet submit": 60_000,
 };
-/** GRID-SPEC 4.4, 12: the ETH a grid hire's wallet must hold at hire (the fix asks for about 0.0005 ETH). Here, not in `grid.ts`, so `domain.ts` reads it without an import cycle. */
-export const GRID_HIRE_MIN_ETH_WEI = 100_000_000_000_000n;
+/**
+ * GRID-SPEC 4.4, 12; HIRE-FLOW-SPEC 2.4 (HF-D2): the ETH a grid or LP hire's wallet must hold at hire, 0.0005 ETH (the first production
+ * grid's opening spent about 0.00022 ETH, more than the old 0.0001 floor). Here, not in `grid.ts`, so `domain.ts` reads it without an import cycle.
+ */
+export const GRID_HIRE_MIN_ETH_WEI = 500_000_000_000_000n;
 /** CORE-SPEC 8.1, 9.1: the global write queue: one grant per 7.5 s, a caller waits at most 15 s, a grant expires 5 s after it is given. */
 export const BANKR_WRITE_SPACING_MS = 7_500;
 export const BANKR_WRITE_WAIT_MS = 15_000;

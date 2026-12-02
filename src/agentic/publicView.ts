@@ -677,7 +677,18 @@ export function createAgenticPublicView(input: { store: AgenticStore; agents: Ag
       ...(lendingView === undefined ? {} : { lending: lendingView }),
       ...(memeView === undefined ? {} : { meme: memeView }),
       ...(earnView === undefined ? {} : { earn: earnView }),
+      ...(input.base === undefined || row.hireFacts?.meme !== undefined ? {} : { hireTemplate: hireTemplate(s, row.hireFacts!.termSec, row.termEndAction) }),
     } };
   };
 }
 export type AgenticPublicView = Awaited<ReturnType<ReturnType<typeof createAgenticPublicView>>>;
+
+/**
+ * HIRE-FLOW-SPEC 5.1 (HF-D7): what Hire Now copies into a visitor's Deploy form, the hire's signed settings without the owner's own
+ * words (`instructions`, `skillMarkdown`) and without the protected wallet A of a Health Guard (`lendingBorrower` and its acknowledgement).
+ */
+export function hireTemplate(s: TradeSettings, termSec: number, termEndAction: "sell-all" | "keep" | null): {
+  settings: Omit<TradeSettings, "instructions" | "skillMarkdown" | "lendingBorrower" | "lendingRepayAcknowledged">; termDays: 7 | 30; termEndAction: "sell-all" | "keep" } {
+  const { instructions: _instructions, skillMarkdown: _skill, lendingBorrower: _borrower, lendingRepayAcknowledged: _ack, ...settings } = s;
+  return { settings, termDays: termSec >= 30 * 86_400 ? 30 : 7, termEndAction: termEndAction === "sell-all" ? "sell-all" : "keep" };
+}

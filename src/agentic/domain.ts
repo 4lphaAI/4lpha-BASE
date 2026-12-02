@@ -27,6 +27,8 @@ export type AgenticFactsRead = {
 export type BankrFactsRead = {
   readAtMs: number; status: string; walletApi: "ok" | "off" | "unavailable"; agentApi: "off" | "on" | "unknown"; usdtWei: string;
   balancesAtMs?: number;
+  /** HIRE-FLOW-SPEC 2.2: the wallet's ETH (wei) at the same `latest` block as `usdtWei`, for the funding step; never a gate input. Absent on older rows. */
+  ethWei?: string;
   /** GRID-SPEC 4.4: a grid hire's facts, read at `latest` by its hire path: the wallet's ETH (wei, "" when unread), the six pool pin checks, the pool tick for admission (4.3). */
   grid?: { ethWei: string; pool: { ok: boolean; reason: string | null }; tick: number | null;
     /** GRID-DETAIL-HOTFIX H2: the wallet's raw USDC (6 places) and stock (8) at the same block, display only; absent when unread (never a gate input). */
@@ -383,7 +385,7 @@ function gridRows(input: AgenticGateInput): AgenticGateRow[] {
   return [
     { code: "grid-pool", state: g.pool.ok ? "PASS" : "FAIL", fix: g.pool.ok ? "The pool for this stock is usable." : `The pool for this stock cannot be used now (${g.pool.reason ?? "unread"}).` },
     { code: "eth", state: eth >= GRID_HIRE_MIN_ETH_WEI ? "PASS" : "FAIL", fix: eth < 0n ? "ETH balance unavailable; refresh checks."
-      : `Have ${agenticUiString(eth)} ETH: send about 0.0005 ETH to ${input.wallet ?? "the Bankr Wallet"} for gas.` },
+      : `Have ${agenticUiString(eth)} ETH: send at least 0.0005 ETH to ${input.wallet ?? "the Bankr Wallet"} for gas.` },
     { code: "contract-calls", state: "WARN", fix: "\"Enable arbitrary contract calls\" must be on at bankr.bot for the whole hire." },
   ];
 }
