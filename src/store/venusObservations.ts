@@ -1,0 +1,403 @@
+/**
+ * The Venus trigger observation store (PHASE4-SPEC D2, R2.6, R2.15/R18).
+ *
+ * ONE row per `(agentId, kind)` — and in v1 `kind` ranges over exactly
+ * `"rescue"`: repay and supply share a counter because they share a trigger,
+ * and claims need none. Widening the domain is a spec question.
+ *
+ * ─── THIS STORE'S SAFETY PROPERTY IS NOT `lpObservations`' ─────────────────
+ *
+ * `lpObservations.ts` says of itself: "It is DERIVED TELEMETRY and it is SAFE
+ * TO TRUNCATE. Losing a row … costs exactly one extra confirmation cycle
+ * before a trigger can fire; it can never produce a WRONG decision."
+ *
+ * The second half still holds here. The first does not. **Losing a row DELAYS
+ * A RESCUE** — one extra confirmation cycle while HF is falling — and that can
+ * be a liquidation. The row is not wrong-decision-bearing, but it is not
+ * telemetry either, and nobody may truncate this table on the strength of the
+ * LP store's sentence.
+ *
+ * ─── EXACTLY ONE VENUS WORKER PER DATABASE IS A **MONEY** INVARIANT ────────
+ *
+ * The LP store states its one-worker rule as a tidiness matter ("costs a
+ * confirmation cycle, not a wrong decision"). Here it is money: two workers
+ * racing this upsert can each read a stale previous observation, each reach two
+ * confirmations, and **both dispatch a rescue** — bounded by the on-chain caps,
+ * but a double spend of the owner's rescue budget out of one falling position.
+ * v1 STATES the invariant and does not add a lease; the lease is named future
+ * work, and `scripts/venus-worker.ts` repeats this at the top of its output.
+ *
+ * ─── SETTINGS DIGEST INVALIDATES THE COUNTER ──────────────────────────────
+ *
+ * The row carries the digest of the settings it was computed under. A digest
+ * mismatch means the owner changed `triggerHf`, the market list or a ceiling
+ * since, so the previous observation is not "consecutive" with this one in any
+ * meaningful sense — it answers a different question. A mismatch therefore
+ * reads as NO previous observation, which costs one cycle and never acts on a
+ * threshold nobody currently holds.
+ *
+ * ─── A STRUCTURALLY INVALID ROW ANSWERS `null` ────────────────────────────
+ *
+ * Not a throw: `null` means "no previous observation", which is the direction
+ * that costs a cycle. A throw between a confirmed trigger and its dispatch is
+ * the exact (ae)-DB-backed hazard `src/lp/worker.ts:88-100` forbids.
+ */
+import { getAddress, type Address, type Hex } from "viem";
+import { decodeJsonb, encodeJsonbParam } from "./codec.js";
+import { createPgSqlClient, type SqlClient } from "./sql.js";
+
+/** Injectable clock; defaults to `Date.now`. */
+export type Clock = () => number;
+
+/** The key domain. v1 has exactly one member (R2.15/R18). */
+export type VenusObservationKind = "rescue";
+
+/**
+ * One recorded observation of the guard's trigger basis.
+ *
+ * Everything here is what the NEXT cycle needs to decide whether it is looking
+ * at a second consecutive confirmation of the same condition.
+ */
+export type VenusObservation = {
+  /** The finalized block the observation was read at. */
+  readonly blockNumber: bigint;
+  /** The frozen cycle clock (R2.6) — never a mid-cycle stamp. */
+  readonly evaluatedAtMs: number;
+  /** HF on the LIQUIDATION basis, 1e18 mantissa. `null` = no debt = healthy. */
+  readonly healthFactor: bigint | null;
+  /** Whether the account was already liquidatable at this observation. */
+  readonly shortfall: boolean;
+  /** Whether HF was below `triggerHf` — i.e. whether this observation counts. */
+  readonly breach: boolean;
+  /** How many CONSECUTIVE qualifying observations this one completes. */
+  readonly consecutive: number;
+  /** `paramsHash("venusSettings", params)` the observation was computed under. */
+  readonly settingsDigest: Hex;
+  /** LT-weighted collateral, 1e18 USD — the R2.15/R23 liquidation detector. */
+  readonly collateral: bigint;
+  /** Total debt, 1e18 USD, Comptroller basis (VAI included). */
+  readonly debt: bigint;
+};
+
+export type PutVenusObservationInput = {
+  readonly ownerAddress: Address;
+  readonly agentId: string;
+  readonly kind: VenusObservationKind;
+  readonly observation: VenusObservation;
+};
+
+export interface VenusObservationStore {
+  /**
+   * The agent's last observation of this kind, or `null` when absent, owned by
+   * someone else, or structurally unreadable. All three are the same answer:
+   * the caller treats every one as "no previous observation".
+   */
+  get(
+    ownerAddress: Address,
+    agentId: string,
+    kind: VenusObservationKind,
+  ): Promise<VenusObservation | null>;
+  put(input: PutVenusObservationInput): Promise<void>;
+  delete(
+    ownerAddress: Address,
+    agentId: string,
+    kind: VenusObservationKind,
+  ): Promise<void>;
+  close(): Promise<void>;
+}
+
+function ownerKey(ownerAddress: Address): Address {
+  return `0x${getAddress(ownerAddress).slice(2).toLowerCase()}`;
+}
+
+function rowKey(agentId: string, kind: VenusObservationKind): string {
+  return `${agentId}\u0000${kind}`;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Structural validation                                                      */
+/* -------------------------------------------------------------------------- */
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Rebuild a {@link VenusObservation} field by field, or answer `null`.
+ *
+ * Rebuilt rather than cast, so an optional/absent field can never come back as
+ * an `undefined`-valued key under `exactOptionalPropertyTypes`, and so a row
+ * written by a future wider version is REJECTED (→ one extra cycle) rather
+ * than half-read.
+ */
+export function parseVenusObservation(value: unknown): VenusObservation | null {
+  if (!isRecord(value)) return null;
+  const {
+    blockNumber,
+    evaluatedAtMs,
+    healthFactor,
+    shortfall,
+    breach,
+    consecutive,
+    settingsDigest,
+    collateral,
+    debt,
+  } = value;
+  if (typeof blockNumber !== "bigint" || blockNumber < 0n) return null;
+  if (typeof evaluatedAtMs !== "number" || !Number.isFinite(evaluatedAtMs)) return null;
+  if (evaluatedAtMs < 0) return null;
+  if (healthFactor !== null && (typeof healthFactor !== "bigint" || healthFactor < 0n)) {
+    return null;
+  }
+  if (typeof shortfall !== "boolean") return null;
+  if (typeof breach !== "boolean") return null;
+  if (!Number.isInteger(consecutive) || (consecutive as number) < 0) return null;
+  if (
+    typeof settingsDigest !== "string"
+    || !/^0x[0-9a-fA-F]{64}$/u.test(settingsDigest)
+  ) {
+    // Unlike the LP store, a malformed digest is NOT downgraded to "absent"
+    // here. The digest is what stops a counter from carrying across a settings
+    // change, and a row that cannot prove which settings it was taken under is
+    // exactly the row that must not authorize a second confirmation.
+    return null;
+  }
+  if (typeof collateral !== "bigint" || collateral < 0n) return null;
+  if (typeof debt !== "bigint" || debt < 0n) return null;
+  return {
+    blockNumber,
+    evaluatedAtMs,
+    healthFactor: healthFactor as bigint | null,
+    shortfall,
+    breach,
+    consecutive: consecutive as number,
+    settingsDigest: settingsDigest as Hex,
+    collateral,
+    debt,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Memory implementation                                                      */
+/* -------------------------------------------------------------------------- */
+
+type MemoryRow = {
+  readonly ownerAddress: Address;
+  readonly observation: VenusObservation;
+};
+
+export class MemoryVenusObservationStore implements VenusObservationStore {
+  readonly #rows = new Map<string, MemoryRow>();
+
+  async get(
+    ownerAddress: Address,
+    agentId: string,
+    kind: VenusObservationKind,
+  ): Promise<VenusObservation | null> {
+    const row = this.#rows.get(rowKey(agentId, kind));
+    if (row === undefined || row.ownerAddress !== ownerKey(ownerAddress)) return null;
+    // Through the same structural gate the Postgres side uses, so both backends
+    // refuse the same shapes.
+    return parseVenusObservation(structuredClone(row.observation));
+  }
+
+  async put(input: PutVenusObservationInput): Promise<void> {
+    const owner = ownerKey(input.ownerAddress);
+    const key = rowKey(input.agentId, input.kind);
+    const existing = this.#rows.get(key);
+    if (existing !== undefined && existing.ownerAddress !== owner) {
+      throw new Error(
+        `Venus observation for agent "${input.agentId}" belongs to another owner.`,
+      );
+    }
+    this.#rows.set(key, {
+      ownerAddress: owner,
+      observation: structuredClone(input.observation),
+    });
+  }
+
+  async delete(
+    ownerAddress: Address,
+    agentId: string,
+    kind: VenusObservationKind,
+  ): Promise<void> {
+    const key = rowKey(agentId, kind);
+    const row = this.#rows.get(key);
+    if (row === undefined || row.ownerAddress !== ownerKey(ownerAddress)) return;
+    this.#rows.delete(key);
+  }
+
+  async close(): Promise<void> {
+    this.#rows.clear();
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Postgres implementation                                                    */
+/* -------------------------------------------------------------------------- */
+
+type ObservationRow = {
+  agent_id: string;
+  kind: string;
+  owner_address: string;
+  evaluated_at_ms: string | number;
+  observation: unknown;
+  updated_at: Date;
+};
+
+const OBSERVATION_COLUMNS =
+  "agent_id, kind, owner_address, evaluated_at_ms, observation, updated_at";
+
+/**
+ * A brand-new table, so `create table if not exists` is the whole migration.
+ * The observation rides in `jsonb` through the existing codec, which
+ * round-trips `bigint` exactly (`{"$bigint":"…"}`) — a `numeric` column read
+ * through a `toWei` copy would turn a SQL NULL into `0n`, and `0n < block` is
+ * trivially true, which is the fail-OPEN direction this store exists to close.
+ */
+/**
+ * PARAMETERIZED BY NAMESPACE (MARKETPLACE-LENDING-AGENT R2.23 item 4), with
+ * every default `"venus"` so the Phase 4 table, SQL text, tag and error strings
+ * are byte-identical to what they were.
+ *
+ * The lending guard's hysteresis row IS this row — same `(agentId, kind)` key,
+ * same digest invalidation, same "a structurally invalid row answers null"
+ * rule — so it gets the same class rather than a second copy of the reasoning
+ * in the docstring above.
+ */
+export type ObservationNamespace = "venus" | "lending";
+
+function observationsTable(namespace: ObservationNamespace): string {
+  return `${namespace}_observations`;
+}
+
+function observationsTag(namespace: ObservationNamespace): string {
+  return `${namespace}Observations`;
+}
+
+export class PostgresVenusObservationStore implements VenusObservationStore {
+  readonly #sql: SqlClient;
+  readonly #now: Clock;
+  readonly #table: string;
+  readonly #tag: string;
+  readonly #label: string;
+
+  private constructor(sql: SqlClient, now: Clock, namespace: ObservationNamespace) {
+    this.#sql = sql;
+    this.#now = now;
+    this.#table = observationsTable(namespace);
+    this.#tag = observationsTag(namespace);
+    this.#label = namespace === "venus" ? "Venus" : "Lending";
+  }
+
+  static async create(
+    sql: SqlClient,
+    now: Clock = Date.now,
+    namespace: ObservationNamespace = "venus",
+  ): Promise<PostgresVenusObservationStore> {
+    await sql.query(`
+  create table if not exists ${observationsTable(namespace)} (
+    agent_id text not null,
+    kind text not null,
+    owner_address text not null,
+    evaluated_at_ms bigint not null,
+    observation jsonb not null,
+    updated_at timestamptz not null default now(),
+    primary key (agent_id, kind)
+  )
+`);
+    await sql.query(`
+  create index if not exists ${observationsTable(namespace)}_owner_idx
+    on ${observationsTable(namespace)} (owner_address, agent_id)
+`);
+    return new PostgresVenusObservationStore(sql, now, namespace);
+  }
+
+  async get(
+    ownerAddress: Address,
+    agentId: string,
+    kind: VenusObservationKind,
+  ): Promise<VenusObservation | null> {
+    const result = await this.#sql.query<ObservationRow>(
+      `/* ${this.#tag}.get */
+       select ${OBSERVATION_COLUMNS}
+       from ${this.#table}
+       where agent_id = $1 and kind = $2 and owner_address = $3`,
+      [agentId, kind, ownerKey(ownerAddress)],
+    );
+    const row = result.rows[0];
+    if (row === undefined) return null;
+    return parseVenusObservation(decodeJsonb(row.observation));
+  }
+
+  async put(input: PutVenusObservationInput): Promise<void> {
+    const result = await this.#sql.query<{ agent_id: string }>(
+      `/* ${this.#tag}.put */
+       insert into ${this.#table} (agent_id, kind, owner_address, evaluated_at_ms, observation, updated_at)
+       values ($1, $2, $3, $4, $5::jsonb, $6)
+       on conflict (agent_id, kind) do update
+         set evaluated_at_ms = excluded.evaluated_at_ms,
+             observation = excluded.observation,
+             updated_at = excluded.updated_at
+         where ${this.#table}.owner_address = excluded.owner_address
+       returning agent_id`,
+      [
+        input.agentId,
+        input.kind,
+        ownerKey(input.ownerAddress),
+        input.observation.evaluatedAtMs,
+        encodeJsonbParam(input.observation),
+        new Date(this.#now()),
+      ],
+    );
+    if (result.rows[0] === undefined) {
+      throw new Error(
+        `${this.#label} observation for agent "${input.agentId}" belongs to another owner.`,
+      );
+    }
+  }
+
+  async delete(
+    ownerAddress: Address,
+    agentId: string,
+    kind: VenusObservationKind,
+  ): Promise<void> {
+    await this.#sql.query(
+      `/* ${this.#tag}.delete */
+       delete from ${this.#table}
+       where agent_id = $1 and kind = $2 and owner_address = $3`,
+      [agentId, kind, ownerKey(ownerAddress)],
+    );
+  }
+
+  async close(): Promise<void> {
+    await this.#sql.close();
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Factory                                                                    */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Pick the durable store when `DATABASE_URL` is set, otherwise the in-memory
+ * one. The connection string is never logged.
+ *
+ * A memory backend is honest for a dry-run rehearsal and DISHONEST for anything
+ * claiming the (ae) class is dead: a memory store dies with the process, so it
+ * can never prove the restart property. The standalone worker refuses to start
+ * without `DATABASE_URL`.
+ */
+export async function createVenusObservationStore(
+  namespace: ObservationNamespace = "venus",
+): Promise<VenusObservationStore> {
+  const connectionString = process.env["DATABASE_URL"]?.trim();
+  if (connectionString !== undefined && connectionString !== "") {
+    const sql = await createPgSqlClient(connectionString);
+    const store = await PostgresVenusObservationStore.create(sql, Date.now, namespace);
+    console.log(`[${namespace}-observation-store] backend=postgres`);
+    return store;
+  }
+  console.log(`[${namespace}-observation-store] backend=memory (DATABASE_URL not set)`);
+  return new MemoryVenusObservationStore();
+}

@@ -1,0 +1,4 @@
+# Hash-pinned capture: keep exact bytes on every checkout (tests compare its SHA-256).
+test/fixtures/quant/contracts-customization-quant.json -text
+# The G1 evidence document is hashed by the production capability profile (keccak256 of its bytes).
+**/QUANT-REBALANCING-G1-EVIDENCE.md -text

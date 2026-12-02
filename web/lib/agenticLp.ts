@@ -1,0 +1,160 @@
+import { BASE_GRID_POOLS } from "./agenticGrid";
+import { derivedRangeTicks, formatPrice, MAX_RANGE_WIDTH_TICKS, MAX_TICK, MIN_TICK, priceFromTick } from "./lp/range";
+import { TRADE_LLM_MODELS, type TradeSettings } from "./trade";
+
+export const LP_ORIENTATION = { quoteIsToken0: true, decimals0: 6, decimals1: 8 } as const;
+export const LP_SPACING = 10;
+export const LP_MIN_CAPITAL_RAW = 10_000_000n;
+export const LP_MAX_CAPITAL_RAW = ((1n << 256n) - 1n) / 10n ** 12n;
+export const LP_MAX_HOLD_MINUTES = 525_600;
+const Q96 = 2 ** 96;
+const LANE_PER_USDC_RAW = 10n ** 12n;
+const raw = (value: unknown): value is string => typeof value === "string" && /^(0|[1-9]\d{0,77})$/u.test(value);
+const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const integer = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value);
+const hash = (value: unknown): value is string => typeof value === "string" && /^0x[0-9a-f]{64}$/iu.test(value);
+
+export type LpMarket = {
+  stock: string;
+  pool: string;
+  tick: number;
+  sqrtPriceX96: string;
+  blockTimestampMs: number;
+  stockPurchaseUsdcRaw?: string;
+  quotedStockOutRaw?: string;
+};
+
+export function parseLpMarket(payload: unknown, stock: string, sized: boolean): LpMarket | null {
+  if (!record(payload) || !record(payload.data)) return null;
+  const { stock: observedStock, pool, tick, sqrtPriceX96, blockTimestampMs, stockPurchaseUsdcRaw, quotedStockOutRaw } = payload.data;
+  if (observedStock !== stock || typeof pool !== "string" || BASE_GRID_POOLS[stock] !== pool.toLowerCase() ||
+    !integer(tick) || tick < MIN_TICK || tick > MAX_TICK || !raw(sqrtPriceX96) || sqrtPriceX96 === "0" || !integer(blockTimestampMs)) return null;
+  const price = lpSpotPrice({ sqrtPriceX96 });
+  if (!Number.isFinite(price) || price <= 0) return null;
+  if (sized) {
+    if (!raw(stockPurchaseUsdcRaw) || stockPurchaseUsdcRaw === "0" || !raw(quotedStockOutRaw) || quotedStockOutRaw === "0") return null;
+    return { stock, pool, tick, sqrtPriceX96, blockTimestampMs, stockPurchaseUsdcRaw, quotedStockOutRaw };
+  }
+  return { stock, pool, tick, sqrtPriceX96, blockTimestampMs };
+}
+
+export function lpSpotPrice(market: Pick<LpMarket, "sqrtPriceX96">): number {
+  return 100 / (Number(market.sqrtPriceX96) / Q96) ** 2;
+}
+
+export function lpFresh(market: LpMarket | null, now: number): boolean {
+  return market !== null && market.blockTimestampMs >= now - 30_000 && market.blockTimestampMs <= now + 5_000;
+}
+
+export function lpRange(min: string, max: string, spot: number, tick: number) {
+  const numeric = /^\d+(?:\.\d+)?$/u;
+  if (!numeric.test(min) || !numeric.test(max)) return null;
+  const minPrice = Number(min), maxPrice = Number(max);
+  if (!Number.isFinite(maxPrice) || !(0 < minPrice && minPrice < spot && spot < maxPrice)) return null;
+  const range = derivedRangeTicks({ ...LP_ORIENTATION, minPrice, maxPrice, tickSpacing: LP_SPACING });
+  if (range === null || range.tickLower < MIN_TICK || range.tickUpper > MAX_TICK ||
+    range.tickUpper - range.tickLower < 2 * LP_SPACING || range.tickUpper - range.tickLower > MAX_RANGE_WIDTH_TICKS ||
+    tick <= range.tickLower || tick >= range.tickUpper) return null;
+  return range;
+}
+
+export function lpPriceText(tick: number): string {
+  return formatPrice(priceFromTick(tick, LP_ORIENTATION));
+}
+
+export function parseLpLiquidity(payload: unknown, pool: string, window: number) {
+  if (!record(payload) || !record(payload.data)) return null;
+  const { pool: observedPool, currentTick, blockNumber, truncated, bins } = payload.data;
+  if (observedPool !== pool || !integer(currentTick) || currentTick < MIN_TICK || currentTick > MAX_TICK ||
+    !raw(blockNumber) || typeof truncated !== "boolean" || !Array.isArray(bins) || bins.length === 0 ||
+    bins.length > window * 2 + 1) return null;
+  const currentBin = Math.floor(currentTick / LP_SPACING) * LP_SPACING;
+  const valid: { tickLower: number; liquidity: string }[] = [];
+  for (const bin of bins as unknown[]) {
+    if (!record(bin) || !integer(bin.tickLower) || !raw(bin.liquidity) || bin.tickLower % LP_SPACING !== 0 ||
+      Math.abs(bin.tickLower - currentBin) > window * LP_SPACING ||
+      (valid.length > 0 && bin.tickLower !== valid[valid.length - 1]!.tickLower + LP_SPACING)) return null;
+    valid.push({ tickLower: bin.tickLower, liquidity: bin.liquidity });
+  }
+  if (valid[0]!.tickLower > currentBin || valid[valid.length - 1]!.tickLower < currentBin) return null;
+  return { pool, currentTick, blockNumber, truncated, bins: valid };
+}
+
+export function agenticLpSettings(input: {
+  name: string; stock: string; capitalRaw: bigint; tickLower: number; tickUpper: number;
+  arMode: "both-ways" | "swapless"; holdMinutes: number; acEnabled: boolean; feePercent: number;
+}): TradeSettings {
+  const capital = (input.capitalRaw * LANE_PER_USDC_RAW).toString();
+  return {
+    name: input.name, executionModel: "tradfi", entryWei: capital, minEntryWei: capital, capitalQuoteWei: capital, maxOpenPositions: 1,
+    minMarketCapUsd: null, maxMarketCapUsd: null, noReentry: false, takeProfitBps: null, stopLossBps: null,
+    maxHoldSec: null, breakEvenAfterTp: false, slippageBps: 50, gasPriority: "standard", instructions: null, skillMarkdown: null,
+    primaryModel: TRADE_LLM_MODELS[0].id, fallbackModel: TRADE_LLM_MODELS[1].id, crashProtection: false,
+    settlementAsset: "USDT", cmcNewsEnabled: false, tradeMode: "lp",
+    lpToken: input.stock, lpLowerTick: input.tickLower, lpUpperTick: input.tickUpper, lpArMode: input.arMode,
+    lpHoldMinutes: input.holdMinutes, lpAcEnabled: input.acEnabled, lpAcFeePercent: input.feePercent,
+  };
+}
+
+export type LpAmounts = { amount0: string; amount1: string };
+export type LpPublicView = {
+  pool: string; stock: string; phase: string;
+  position: { tokenId: string; tickLower: number; tickUpper: number; liquidity: string } | null;
+  fees: LpAmounts | null; claimedFees: LpAmounts; compounded: LpAmounts; residual: LpAmounts; inWallet: LpAmounts;
+  feeResidual?: LpAmounts;
+  feeAttributionIncomplete?: boolean;
+  refusal?: string | null;
+  hold?: "reorg" | null;
+  lastAction: string | null;
+  transactions: { kind: string; hash: string }[];
+  pending?: { kind: string; status: "prepared" | "dispatched" | "broadcast" | "held"; hash: string | null } | null;
+  pendingWitnesses?: number;
+};
+
+const amounts = (value: unknown): value is LpAmounts => record(value) && raw(value.amount0) && raw(value.amount1);
+const code = (value: unknown): value is string => typeof value === "string" && /^[a-z][a-z0-9-]{0,59}$/u.test(value);
+
+export function isAgenticLpDto(value: unknown): value is LpPublicView {
+  if (!record(value)) return false;
+  const { pool, stock, phase, position, fees, claimedFees, compounded, residual, inWallet, lastAction, transactions, pending, pendingWitnesses,
+    feeResidual, feeAttributionIncomplete, refusal, hold } = value;
+  return typeof stock === "string" && typeof pool === "string" && BASE_GRID_POOLS[stock.toLowerCase()] === pool.toLowerCase() &&
+    code(phase) && (position === null || record(position) && raw(position.tokenId) && raw(position.liquidity) &&
+      integer(position.tickLower) && integer(position.tickUpper) && position.tickLower >= MIN_TICK && position.tickUpper <= MAX_TICK &&
+      position.tickLower < position.tickUpper && position.tickLower % LP_SPACING === 0 && position.tickUpper % LP_SPACING === 0) &&
+    (fees === null || amounts(fees)) && amounts(claimedFees) && amounts(compounded) && amounts(residual) && amounts(inWallet) &&
+    (feeResidual === undefined || amounts(feeResidual) && BigInt(feeResidual.amount0) <= BigInt(residual.amount0) && BigInt(feeResidual.amount1) <= BigInt(residual.amount1)) &&
+    (feeAttributionIncomplete === undefined || typeof feeAttributionIncomplete === "boolean") &&
+    (refusal == null || code(refusal)) && (hold == null || hold === "reorg") &&
+    (pending == null || record(pending) && code(pending.kind) && typeof pending.status === "string" &&
+      ["prepared", "dispatched", "broadcast", "held"].includes(pending.status) && (pending.hash === null || hash(pending.hash))) &&
+    (pendingWitnesses === undefined || integer(pendingWitnesses) && pendingWitnesses >= 0) &&
+    (lastAction === null || code(lastAction)) && Array.isArray(transactions) &&
+    transactions.every((tx: unknown) => record(tx) && code(tx.kind) && hash(tx.hash));
+}
+
+const LP_REFUSAL_TEXT: Readonly<Record<string, string>> = {
+  "region-unverified": "Bankr requires a location check. Verify your location at bankr.bot before resuming.",
+  "region-blocked": "Bankr has restricted stock transactions in this region. Contact Bankr about the restriction.",
+  "wallet-paused": "The Bankr Wallet is paused. Unpause it at bankr.bot before resuming.",
+  "wallet-api": "Wallet API access is off. Check the agent's key settings at bankr.bot.",
+  "read-only-key": "Bankr refused a write from this read-only key. Check the agent's key settings at bankr.bot.",
+  "restricted-key": "Bankr refused a contract call from the restricted key. Check its Trusted Addresses setting at bankr.bot.",
+  "ip-not-allowed": "Bankr refused the agent's connection because the key restricts IP addresses. Check the key settings at bankr.bot.",
+  "contract-calls-off": "Bankr refused the contract call. Check MFA and the arbitrary contract calls setting at bankr.bot.",
+  "daily-limit": "Bankr refused a transaction because of a spending limit. Check the daily and per-transaction limits at bankr.bot.",
+  "gas-low": "The Bankr Wallet needs more ETH on Base for gas.",
+  "account-suspended": "Bankr has suspended the account. Contact Bankr to resolve it.",
+  "bankr-refused": "Bankr refused the transaction under its account policy. Check the wallet settings at bankr.bot.",
+  "key-revoked": "Bankr reported that the agent's API key is no longer valid.",
+  "quote-refused": "Bankr returned no usable swap quote for this step.",
+};
+
+export function lpStatusNote(lp: Pick<LpPublicView, "hold" | "phase" | "refusal">): string | null {
+  if (lp.hold === "reorg") return "Held for review. A Base block used to verify an LP transaction was replaced. Further LP transactions are blocked.";
+  if (lp.phase === "stranded") return null; // The public frame shows the owner recovery instructions.
+  if (lp.refusal != null) return Object.hasOwn(LP_REFUSAL_TEXT, lp.refusal)
+    ? LP_REFUSAL_TEXT[lp.refusal]! : "Bankr refused the LP operation. Check the wallet at bankr.bot.";
+  if (lp.phase === "held") return "An LP transaction is held for review. Check the current step and any recorded transaction below.";
+  return null;
+}
