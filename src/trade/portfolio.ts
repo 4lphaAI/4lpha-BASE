@@ -14,6 +14,8 @@ export const PORTFOLIO_MIN_DRIFT_BPS = 50;
 export const PORTFOLIO_MAX_DRIFT_BPS = 1500;
 export const PORTFOLIO_MIN_LEG_WEI = 10n ** 17n;
 export const PORTFOLIO_LEGACY_MIN_LEG_WEI = 10n ** 18n;
+/** Base hotfix of 2026-12-03: new Base portfolio hires trade legs from 0.5 USDC (earlier Base hires keep their stored 1 USDC). */
+export const PORTFOLIO_BASE_MIN_LEG_WEI = 5n * 10n ** 17n;
 export const PORTFOLIO_DUST_TOKEN_WEI = 10n ** 12n;
 export const PORTFOLIO_PLATFORM_FEE_BPS = 0;
 

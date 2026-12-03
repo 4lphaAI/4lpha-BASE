@@ -291,7 +291,7 @@ import type { LendingGuardRecord, LendingGuardStore } from "./store/lendingGuard
 import type { LendingHold } from "./lending/types.js";
 import { immutableTradeSettingChange, isTradeDcaSettings, isTradePortfolioSettings, isTradfiAiSettings, isTradfiV2Settings, isTradeScheduleSettings, parseTradeSettings, tradeSettingsDigest } from "./trade/settings.js";
 import type { SqlClient } from "./store/sql.js";
-import { PORTFOLIO_LEGACY_MIN_LEG_WEI, PORTFOLIO_MIN_LEG_WEI, PORTFOLIO_PLATFORM_FEE_BPS, portfolioStockAllowed } from "./trade/portfolio.js";
+import { PORTFOLIO_BASE_MIN_LEG_WEI, PORTFOLIO_LEGACY_MIN_LEG_WEI, PORTFOLIO_MIN_LEG_WEI, PORTFOLIO_PLATFORM_FEE_BPS, portfolioStockAllowed } from "./trade/portfolio.js";
 import {
   DCA_PLATFORM_FEE_BPS,
   dcaAhead,
@@ -2439,7 +2439,7 @@ export function createServer(input: ServerDeps | BaseServerDeps): Hono {
             const rawTokens = c.req.query("portfolioTokens") ?? "";
             const tokens = rawTokens.split(",");
             const rawInterval = c.req.query("portfolioIntervalSec") ?? "";
-            if (settlementAsset !== "USDT" || (minEntryWei !== PORTFOLIO_MIN_LEG_WEI && minEntryWei !== PORTFOLIO_LEGACY_MIN_LEG_WEI) || entryWei !== capitalQuoteWei
+            if (settlementAsset !== "USDT" || (minEntryWei !== PORTFOLIO_MIN_LEG_WEI && minEntryWei !== PORTFOLIO_BASE_MIN_LEG_WEI && minEntryWei !== PORTFOLIO_LEGACY_MIN_LEG_WEI) || entryWei !== capitalQuoteWei
               || maxOpenPositions !== 1 || tokens.length < 2 || tokens.length > 5
               || tokens.some((token) => !/^0x[0-9a-f]{40}$/u.test(token)) || new Set(tokens).size !== tokens.length
               || !/^(14400|28800|43200|86400)$/u.test(rawInterval)) throw new Error("portfolio");

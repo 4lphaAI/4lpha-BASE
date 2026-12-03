@@ -1202,6 +1202,86 @@ export async function disposeBankrNoOperationOnce(deps: BankrDeps & { holder: st
   } finally { await store.releaseFence(fence); }
 }
 
+/**
+ * Operator ruling of 2026-12-03 ("Ngoại lệ 1 lần"): ONE manual commit of ONE held Auto DCA level buy, an exception to D20 for
+ * this swap only. Bankr answered the swap HTTP 504 after 30 s (S3), so the order holds no hash, yet the swap landed 29 s later
+ * (the pinned transaction and user operation). The commit is allowed only when, at the common finalized head: the order sits
+ * on the pinned wallet, is the wallet's only open swap, is still open and held `no-response` with no hash, no witness and no
+ * disposition, buys the pinned stock with the pinned USDC amount, and carries its own intact Bankr request; the hire bound to
+ * the wallet is that order's Auto DCA hire on that stock; the send window (claim to claim + 120 s) is final and holds exactly
+ * one wallet operation, the pinned one; that receipt verifies as this order's fill (exact input, output at or above both the
+ * order's `minOutAtomic` and the request's `minBuyAmount`); and no other order is bound to the same operation. It then writes
+ * the commit disposition and completes it through the resolver, as `dispose --commit-tx` does. Without `apply` it prints the
+ * checks and writes nothing.
+ */
+export const LANDED_COMMIT_ONCE = { wallet: "0x1d18750722183838967ee023ba5a477f09359271",
+  txHash: "0xd056cbd46aa51eff4c143852eeb469b6225d6625aee359c58dfe4a6dd9376375",
+  userOpHash: "0xcc38ebb0b857f066c643b14eb26f7340878c9261465cdb7a536f281f10360ae8",
+  stock: "0xb20000000000000000000078ee7ce2fe4908108c", amountAtomic: "20000000000000000000" } as const;
+export const LANDED_COMMIT_WINDOW_MS = 120_000;
+export async function disposeBankrLandedOnce(deps: BankrDeps & { holder: string }, orderKey: string, apply: boolean,
+  pinned: { wallet: string; txHash: string; userOpHash: string; stock: string; amountAtomic: string } = LANDED_COMMIT_ONCE): Promise<Record<string, unknown>> {
+  const { store } = deps;
+  const chain = deps.chain.at?.("finalized") ?? deps.chain;
+  const H = bankrHash(pinned.txHash), U = bankrHash(pinned.userOpHash);
+  if (H === null || U === null) throw new Error("AGENTIC_EXCEPTION_NOT_AUTHORIZED");
+  const first = await store.getOrder(orderKey);
+  if (first === null || first.kind !== "swap" || lower(first.walletAddress) !== lower(pinned.wallet)) throw new Error("AGENTIC_EXCEPTION_NOT_AUTHORIZED");
+  const fence = await acquireAgenticFence(store, first.walletAddress, deps.holder);
+  if (fence === null) throw new Error("agentic_wallet_busy");
+  try {
+    const row = await store.getOrder(orderKey);
+    if (row === null) throw new Error("AGENTIC_GATE_TARGET");
+    const sent = row.bankrRequest ? bankrSwapFields(row.bankrRequest) : null;
+    const shape = row.outcome === "open" && row.dispatch === "spawned" && row.response === "no-response" && row.holdReason === "no-response"
+      && row.txHash === null && row.userOpHash == null && row.returnedOrderId === null && row.disposition == null && row.boundBlock == null
+      && bankrWitnesses(row).length === 0 && row.side === "buy" && lower(row.fromToken ?? "") === lower(BASE_USDC)
+      && lower(row.toToken ?? "") === lower(pinned.stock) && row.amountAtomic === pinned.amountAtomic && row.minOutAtomic !== null
+      && row.claimedAt !== null && row.anchorBlock != null && row.bankrRequest != null && bankrRequestDigest(row.bankrRequest) === row.bankrRequestDigest
+      && sent !== null && sent.idempotencyKey === bankrIdempotencyKey(row.idempotencyKey)
+      && lower(sent.fromToken) === lower(BASE_USDC) && lower(sent.toToken) === lower(pinned.stock);
+    if (!shape) throw new Error("AGENTIC_EXCEPTION_SHAPE");
+    const wallet = await store.byAgent(row.agentId), settings = wallet?.hireParams?.settings;
+    const entry = await deps.journal.get(row.idempotencyKey);
+    const others = (await store.orders()).filter(o => o.idempotencyKey !== row.idempotencyKey);
+    let discovery = "not-run";
+    const end = row.claimedAt! + LANDED_COMMIT_WINDOW_MS;
+    const op = await chain.portfolioBuyCandidate?.(row.walletAddress, BigInt(row.anchorBlock!), row.claimedAt!, end, reason => { discovery = reason; }, BASE_USDC) ?? null;
+    const verdict = await verifyBankrSwap(chain, row, H);
+    const fill = verdict?.kind === "fill" ? verdict : null;
+    const checks = {
+      dcaHire: wallet?.state === "bound" && lower(wallet.walletAddress ?? "") === lower(row.walletAddress) && settings?.tradeMode === "dca"
+        && lower(settings.dcaToken ?? "") === lower(pinned.stock),
+      onlyOpenSwap: !others.some(o => o.kind === "swap" && o.outcome === "open" && lower(o.walletAddress) === lower(row.walletAddress)),
+      journalOpen: entry?.state === "UNKNOWN" || entry?.state === "PENDING",
+      uniqueOperationInWindow: op !== null && lower(op.transactionHash) === H
+        && (op.topics[0] === EP07_USER_OPERATION_EVENT ? lower(op.topics[1] ?? "") === U : false),
+      discovery: op === null ? discovery : lower(op.transactionHash),
+      receiptVerified: fill !== null && fill.evidence.observation.chainId === BASE_CHAIN_ID && lower(fill.userOpHash) === U
+        && (op === null || lower(fill.evidence.observation.receipt.blockHash) === lower(op.blockHash)),
+      verdict: verdict === null ? "unavailable" : verdict.kind === "fill" ? "fill" : verdict.code,
+      meetsMinimum: fill !== null && fill.output >= BigInt(row.minOutAtomic!) && fill.flows.outputRaw >= parseUnits(sent!.minBuyAmount, baseTokenDecimals(row.toToken!)),
+      operationUnbound: !others.some(o => bankrHash(o.userOpHash) === U || bankrHash(o.txHash) === H || bankrHash(o.returnedOrderId) === H),
+      output: fill === null ? null : { inputRaw: fill.flows.inputRaw.toString(), outputRaw: fill.flows.outputRaw.toString(), minOutAtomic: row.minOutAtomic,
+        minBuyAmount: sent!.minBuyAmount, block: fill.evidence.observation.receipt.blockNumber.toString() },
+    };
+    const ok = checks.dcaHire && checks.onlyOpenSwap && checks.journalOpen && checks.uniqueOperationInWindow && checks.receiptVerified
+      && checks.meetsMinimum && checks.operationUnbound;
+    if (!apply) return { orderKey, agentId: row.agentId, wallet: row.walletAddress, toToken: row.toToken, amountAtomic: row.amountAtomic,
+      claimedAt: row.claimedAt, windowEndMs: end, anchorBlock: row.anchorBlock, txHash: H, userOpHash: U, checks, eligible: ok, live: false };
+    if (!ok || fill === null) throw new Error("AGENTIC_EXCEPTION_EVIDENCE");
+    const receipt = fill.evidence.observation.receipt;
+    const record: BankrDisposition = { v: 1, direction: "commit", branch: "operator-landed-once", hash: H, userOpHash: fill.userOpHash,
+      block: { number: receipt.blockNumber.toString(), hash: lower(receipt.blockHash) as Hex },
+      witness: { source: "operator-chain-evidence", ruling: "2026-12-03", window: { startMs: row.claimedAt, endMs: end } }, quiescence: null, recordedAtMs: await store.now() };
+    const recorded = await store.reserveBankrBinding(row, { txHash: H, userOpHash: fill.userOpHash }, record, { fence });
+    if (recorded === null || recorded === "op-already-bound") throw new Error("AGENTIC_DISPOSITION_CONFLICT");
+    await resolveBankrOrder(deps, recorded, fence);
+    const after = await store.getOrder(orderKey);
+    return { order: orderKey, disposition: "operator-landed-once", outcome: after?.outcome ?? null, holdReason: after?.holdReason ?? null, txHash: H, checks };
+  } finally { await store.releaseFence(fence); }
+}
+
 /** GRID-OPEN-LATEST-SPEC: only a successful answer naming this exact opening order's hash can be read ahead of finality. */
 export function gridArmSwapAnswerHash(order: AgenticOrder): Hex | null {
   if (!isGridArmSwap(order) || order.outcome !== "open" || order.dispatch !== "spawned" || order.response !== "accepted" || order.disposition != null

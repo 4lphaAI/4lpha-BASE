@@ -51,8 +51,9 @@ export const BASE_STOCK_NAMES: Readonly<Record<string, string>> = {
   MSFTc: "Microsoft Corporation", AMZNc: "Amazon.com Inc.", SNDKc: "Sandisk Corporation", MSTRc: "Strategy Inc.", TSLAc: "Tesla Inc.", MUc: "Micron Technology Inc.",
 };
 
-/** PORTFOLIO-SPEC 9.1, P5-D2: the smallest leg of a Base portfolio, 1 USDC in lane units (below it nothing is measured, FINDINGS 1.20). */
-export const BASE_PORTFOLIO_MIN_LEG_WEI = 10n ** 18n;
+/** PORTFOLIO-SPEC 9.1, P5-D2 as amended by the hotfix of 2026-12-03: the smallest leg of a new Base portfolio hire, 0.5 USDC in lane units
+ * (FINDINGS 1.20 measured a 1 USDC fill; below it is unmeasured). Hires made before keep their stored 1 USDC. */
+export const BASE_PORTFOLIO_MIN_LEG_WEI = 5n * 10n ** 17n;
 
 /** AI-TRADE-SPEC 3.1: the one model endpoint of Base (Bankr LLM Gateway, operator 2026-12-02, replacing 0G Compute); always passed, never defaulted. */
 export const BASE_LLM_BASE_URL = "https://llm.bankr.bot/v1";

@@ -439,7 +439,7 @@ export function AgenticDeployModal({ settings, lendingPreview, go, blockedReason
             {/* PORTFOLIO-SPEC 11.1 (P5-D9): the three lines of a portfolio hire, under the term cards. */}
             {portfolio ? <>
               <p style={body}>This agent never sells more of a stock than it bought itself, or more than the wallet holds. Do not move these stocks in or out of this wallet while it runs: it cannot tell your units from its own.</p>
-              <p style={body}>Trades smaller than 1 USDC are skipped. After two Base nodes verify a fill, the next trade can start. No new trade starts in the last 2 hours.</p>
+              <p style={body}>Trades smaller than 0.5 USDC are skipped. After two Base nodes verify a fill, the next trade can start. No new trade starts in the last 2 hours.</p>
               <p style={body}>At the end of the term the agent stops and the stocks stay in your wallet.</p>
             </> : null}
           </div>

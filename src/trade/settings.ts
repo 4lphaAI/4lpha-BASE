@@ -6,7 +6,7 @@ import { DCA_MIN_TP_BPS_FEE100, DCA_STEP_MULTIPLIER_BPS, dcaMaxStepBps, dcaPoolF
 import { isTradeLlmModelId, type TradeLlmModelId } from "./llm.js";
 import { isCanonicalAtomic, isTradfiV2Settlement, MAX_UINT256 } from "./settlement.js";
 import { portfolioMinCapitalWei } from "./sizing.js";
-import { PORTFOLIO_INTERVALS_SEC, PORTFOLIO_LEGACY_MIN_LEG_WEI, PORTFOLIO_MAX_DRIFT_BPS, PORTFOLIO_MAX_TOKENS, PORTFOLIO_MIN_DRIFT_BPS, PORTFOLIO_MIN_LEG_WEI, PORTFOLIO_MIN_TOKENS, PORTFOLIO_MIN_WEIGHT_BPS, portfolioStockAllowed } from "./portfolio.js";
+import { PORTFOLIO_INTERVALS_SEC, PORTFOLIO_BASE_MIN_LEG_WEI, PORTFOLIO_LEGACY_MIN_LEG_WEI, PORTFOLIO_MAX_DRIFT_BPS, PORTFOLIO_MAX_TOKENS, PORTFOLIO_MIN_DRIFT_BPS, PORTFOLIO_MIN_LEG_WEI, PORTFOLIO_MIN_TOKENS, PORTFOLIO_MIN_WEIGHT_BPS, portfolioStockAllowed } from "./portfolio.js";
 
 export type TradeExecutionModel = "tradfi" | "mid-cap" | "degen" | "sigma" | "blue-chip";
 export type TradeGasPriority = "low" | "standard" | "high";
@@ -591,7 +591,8 @@ export function parseTradeSettings(value: unknown): TradeSettingsParseResult {
     if (capital < minimum) return fail(`Portfolio capital must be at least ${minimum / 10n ** 18n} USDT for ${tokens.length} stocks.`);
     if (BigInt(entryWei) !== capital) return fail("Portfolio entryWei must equal capitalQuoteWei.");
     if (BigInt(value["minEntryWei"] as string) !== PORTFOLIO_MIN_LEG_WEI
-      && BigInt(value["minEntryWei"] as string) !== PORTFOLIO_LEGACY_MIN_LEG_WEI) return fail("Portfolio minEntryWei must equal 0.1 USDT (or 1 USDT for earlier agents).");
+      && BigInt(value["minEntryWei"] as string) !== PORTFOLIO_BASE_MIN_LEG_WEI
+      && BigInt(value["minEntryWei"] as string) !== PORTFOLIO_LEGACY_MIN_LEG_WEI) return fail("Portfolio minEntryWei must equal 0.1 USDT, 0.5 USDC on Base (or 1 USDT for earlier agents).");
     if (maxOpenPositions !== 1) return fail("Portfolio maxOpenPositions must equal 1.");
     if (takeProfitBps !== null || stopLossBps !== null || maxHoldSec !== null) return fail("Portfolio exits must be unset.");
     if (value["crashProtection"] !== false) return fail("Portfolio crashProtection must be false.");
