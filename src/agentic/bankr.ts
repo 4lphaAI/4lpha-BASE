@@ -23,7 +23,21 @@ import { buildLendingCall, type LendingRawPlan } from "./lendingProtocol.js";
  * hash of an S5 answer only, never a witness (7.3). Kept beside `BawResult` rather than inside `baw.ts`, which this
  * package does not touch; the shape is the spec's.
  */
-export type BankrResultMeta = { httpStatus: number | null; cls: string; reason: string; hashHint: Hex | null };
+export type BankrResultMeta = { httpStatus: number | null; cls: string; reason: string; hashHint: Hex | null; answer?: BankrAnswerShape };
+/** Hotfix 2026-12-03: the closed shape of an unrecognized swap answer (S7, S8), so a held order shows what Bankr answered.
+ *  Never `message`, the body or anything the request carried (3.2, 11.1): `error` is kept only as letters, spaces and `_ . -`
+ *  (no digits, never a `bk_` prefix, so no API key can pass), else "unrecognized"; member names only from a closed list, the
+ *  rest counted. Diagnostic only, never a witness. */
+export type BankrAnswerShape = { error: string | null; keys: string[] };
+const ANSWER_ERROR = /^[A-Za-z][A-Za-z _.-]{0,63}$/u;
+const ANSWER_MEMBERS: ReadonlySet<string> = new Set(["success", "hash", "approvalTxHash", "txHash", "transactionHash", "requestId", "error", "errors",
+  "message", "code", "details", "detail", "status", "reason", "retryAfter", "amountSold", "amountReceived", "amountSoldRaw", "amountReceivedRaw"]);
+export function bankrAnswerShape(value: Record<string, unknown> | null): BankrAnswerShape {
+  const error = value?.["error"], names = Object.keys(value ?? {});
+  const known = names.filter(name => ANSWER_MEMBERS.has(name)).sort(), other = names.length - known.length;
+  return { error: typeof error !== "string" ? null : ANSWER_ERROR.test(error) && !/^bk_/iu.test(error) ? error : "unrecognized",
+    keys: other === 0 ? known : [...known, `other:${other}`] };
+}
 export type BankrResult = BawResult & { meta?: BankrResultMeta };
 export type PreparedBankr = Omit<PreparedBaw, "start"> & { start(): Promise<BankrResult> };
 
@@ -431,7 +445,8 @@ function bankrResult(call: BankrCall, o: Outcome): BankrResult {
     return { kind: "ok", data, sessionPresent, rwaTokens: null, meta: meta(c.cls, c.reason) };
   }
   if (c.refusal !== null) return { kind: "cli-error", code: status, name: c.refusal.name, orderId: null, sessionPresent, meta: meta("S6", c.refusal.name) };
-  return { kind: "no-response", code: c.cls === "S3" ? "unparseable" : "no-response", sessionPresent, meta: meta(c.cls, c.reason, c.hashHint) };
+  return { kind: "no-response", code: c.cls === "S3" ? "unparseable" : "no-response", sessionPresent,
+    meta: { ...meta(c.cls, c.reason, c.hashHint), ...(c.cls === "S7" || c.cls === "S8" ? { answer: bankrAnswerShape(c.value) } : {}) } };
 }
 
 /** The key behind a reference, or null (S1). The format check also keeps anything but a printable key out of the header. */
@@ -551,7 +566,8 @@ export class BankrRunner extends BawRunner implements AgenticRunner<BankrCredent
     const result = bankrResult(call, o);
     // 3.2: mirrors baw.ts:226-227. Never a header, body, key, URL query or Bankr `message`; the name is a closed name.
     console.info("bankr-command", call.command, Date.now() - startedAt, result.meta!.cls,
-      ...(o.status === null ? [] : [o.status]), ...(result.kind === "cli-error" ? [result.name] : []));
+      ...(o.status === null ? [] : [o.status]), ...(result.kind === "cli-error" ? [result.name] : []),
+      ...(result.meta!.answer === undefined ? [] : [`error=${JSON.stringify(result.meta!.answer.error)}`, `keys=${result.meta!.answer.keys.join(",")}`]));
     return result;
   }
 }

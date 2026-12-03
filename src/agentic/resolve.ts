@@ -1154,6 +1154,54 @@ export async function disposeBankrOrder(deps: BankrDeps & { holder: string }, or
   } finally { await store.releaseFence(fence); }
 }
 
+/**
+ * Operator ruling of 2026-12-03 ("làm cả 2 đi"): ONE manual rollback of ONE held Smart Portfolio buy, an exception to D20 for
+ * this order only (as the P0.12 exception of 2026-11-30). Bankr answered its swap HTTP 400 with an unrecognized body (S8), so
+ * no hash exists and the hashless reconcile finds no operation. The rollback is allowed only when, at the common finalized head:
+ * the order is exactly the pinned key on the pinned wallet, still open, held `no-response`, with no hash, no witness and no
+ * disposition; the whole send window is final and holds no wallet operation (`no-wallet-operation-in-window`); and the wallet's
+ * balance of the bought stock is zero. Without `apply` it prints the checks and writes nothing.
+ */
+export const NO_OPERATION_ROLLBACK_ONCE = { orderKey: "0xf1eff7c274ee098e4a3917117d88732c209d4f84f988dd8877d37c73f0fceb0a",
+  wallet: "0xed97cd59dc74b454672a83000b8dcdbb0a2ab7dc" } as const;
+export async function disposeBankrNoOperationOnce(deps: BankrDeps & { holder: string }, orderKey: string, apply: boolean,
+  pinned: { orderKey: string; wallet: string } = NO_OPERATION_ROLLBACK_ONCE): Promise<Record<string, unknown>> {
+  if (orderKey !== pinned.orderKey) throw new Error("AGENTIC_EXCEPTION_NOT_AUTHORIZED");
+  const { store, journal } = deps;
+  const chain = deps.chain.at?.("finalized") ?? deps.chain;
+  const first = await store.getOrder(orderKey);
+  if (first === null || first.kind !== "swap" || first.walletAddress !== pinned.wallet) throw new Error("AGENTIC_GATE_TARGET");
+  const fence = await acquireAgenticFence(store, first.walletAddress, deps.holder);
+  if (fence === null) throw new Error("agentic_wallet_busy");
+  try {
+    const row = await store.getOrder(orderKey);
+    if (row === null) throw new Error("AGENTIC_GATE_TARGET");
+    const end = priorEvidence(row)["portfolioAnswerAtMs"];
+    const shape = row.outcome === "open" && row.dispatch === "spawned" && row.response === "no-response" && row.holdReason === "no-response"
+      && row.txHash === null && row.userOpHash == null && row.returnedOrderId === null && row.disposition == null && bankrWitnesses(row).length === 0
+      && row.side === "buy" && lower(row.fromToken ?? "") === lower(BASE_USDC) && row.toToken !== null && row.claimedAt !== null && row.anchorBlock != null
+      && typeof end === "number" && end >= row.claimedAt;
+    if (!shape) throw new Error("AGENTIC_EXCEPTION_SHAPE");
+    let discovery = "not-run";
+    const candidate = await chain.portfolioBuyCandidate?.(row.walletAddress, BigInt(row.anchorBlock!), row.claimedAt!, end as number, reason => { discovery = reason; }, BASE_USDC);
+    const header = await chain.block?.();
+    const stockBalance = await chain.balance(row.walletAddress, row.toToken!);
+    const checks = { noOperationInWindow: candidate === null && discovery === "no-wallet-operation-in-window", discovery,
+      stockBalanceZero: stockBalance === 0n, finalizedBlock: header === undefined ? null : { number: header.number.toString(), hash: header.hash } };
+    const ok = checks.noOperationInWindow && checks.stockBalanceZero && checks.finalizedBlock !== null;
+    if (!apply) return { orderKey, agentId: row.agentId, wallet: row.walletAddress, toToken: row.toToken, amountAtomic: row.amountAtomic,
+      claimedAt: row.claimedAt, answerAt: end, anchorBlock: row.anchorBlock, checks, eligible: ok, live: false };
+    if (!ok) throw new Error("AGENTIC_EXCEPTION_EVIDENCE");
+    const code = "operator-no-operation-once";
+    if (await bankrJournalStep(journal, row, { rollback: code }, await store.now()) === "conflict") throw new Error("AGENTIC_DISPOSITION_CONFLICT");
+    const done = await store.patchOrder(row, { outcome: "rolled-back", holdReason: null,
+      evidence: { ...priorEvidence(row), code, noOperation: { ...checks, ruling: "2026-12-03", recordedAtMs: await store.now() } } }, { hold: null });
+    if (done === null) throw new Error("AGENTIC_DISPOSITION_CONFLICT");
+    const after = await store.getOrder(orderKey);
+    return { order: orderKey, disposition: code, outcome: after?.outcome ?? null, holdReason: after?.holdReason ?? null, checks };
+  } finally { await store.releaseFence(fence); }
+}
+
 /** GRID-OPEN-LATEST-SPEC: only a successful answer naming this exact opening order's hash can be read ahead of finality. */
 export function gridArmSwapAnswerHash(order: AgenticOrder): Hex | null {
   if (!isGridArmSwap(order) || order.outcome !== "open" || order.dispatch !== "spawned" || order.response !== "accepted" || order.disposition != null

@@ -418,9 +418,12 @@ export async function executeAgenticTrade(input: ExecuteTradeInput, deps: Agenti
             const recoverPortfolio = receiptHead === "latest" && wallet.hireParams?.acceptedDedicatedWallet === true
               && hint === null && simulated === null && deps.gateRunId === undefined
               && ["S2", "S3", "S8"].includes(result.meta?.cls ?? "");
+            // Hotfix 2026-12-03: an unrecognized answer keeps its HTTP status and closed shape (diagnostic only, never a witness).
+            const answer = result.meta?.answer === undefined ? null : { cls: result.meta.cls, status: result.meta.httpStatus, ...result.meta.answer };
             patch = { response: "no-response", holdReason: "no-response",
-              ...(recoverPortfolio ? { evidence: { portfolioAnswerAtMs: await deps.store.now() } }
-                : hint === null && simulated === null ? {} : { evidence: { ...(hint === null ? {} : { hint }), ...(simulated === null ? {} : { simulatedAnswer: simulated }) } }) };
+              ...(recoverPortfolio ? { evidence: { portfolioAnswerAtMs: await deps.store.now(), ...(answer === null ? {} : { answer }) } }
+                : hint === null && simulated === null && answer === null ? {} : { evidence: { ...(hint === null ? {} : { hint }),
+                  ...(simulated === null ? {} : { simulatedAnswer: simulated }), ...(answer === null ? {} : { answer }) } }) };
           }
         } else {
           const baw = bawSwapResponse(result);
