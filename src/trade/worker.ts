@@ -1703,12 +1703,22 @@ async function agentScheduleLedger(
     ttlSec, endKind: settings.scheduleEndKind!, endAtSec: settings.scheduleEndAtSec!, endRuns: settings.scheduleEndRuns!, intents: scheduleIntents });
 }
 
+/** True when the agent's newest run row already carries this reason (and dry-run flag): a repeat is kept in memory only. */
+async function sameAsLatestRun(deps: TradeWorkerDeps, agent: AgentRecord, reason: string, dryRun: boolean): Promise<boolean> {
+  const [latest] = await deps.positions.listRuns(agent.ownerAddress, agent.id, 1);
+  return latest !== undefined && latest.dryRun === dryRun && latest.reason.startsWith(`${reason};`);
+}
+
 /**
  * A finished Schedule agent has nothing left to buy until an owner edit
  * reopens it, so the cycle stops here: no gas read, no data-plane snapshot,
  * and one durable run row on the transition instead of one per cycle.
- * Returns `null` — the normal path — for anything that is not a well-formed,
- * finished Schedule agent.
+ * On Base the same holds between slots: a slot already filled, or a first
+ * slot not yet due, has nothing to buy until the next slot opens, so the
+ * agent sleeps here too (no gas read, no second ledger read, one run row on
+ * the transition). The projection sweep that confirms fills still runs every
+ * cycle, and the page's price and PnL are read by the API, not here.
+ * Returns `null` — the normal path — for anything else.
  */
 async function scheduleFinishedSkip(
   deps: TradeWorkerDeps,
@@ -1724,14 +1734,17 @@ async function scheduleFinishedSkip(
     || settings.scheduleEndKind === undefined || settings.scheduleEndAtSec === undefined || settings.scheduleEndRuns === undefined
     || settings.scheduleFirstAtSec === undefined) return null;
   const ledger = await agentScheduleLedger(deps, agent, settings, agent.sessionFacts, deps.now?.() ?? Date.now());
-  if (ledger.finished === null) return null;
-  const reason = `schedule-finished:${ledger.finished}`;
-  const counts: MutableCounts = { events: [], startedAt: Date.now(), candidates: 0, refusals: 0, entries: 0, exits: 0, heldNoPrice: 0 };
-  const [latest] = await deps.positions.listRuns(agent.ownerAddress, agent.id, 1);
-  if (latest === undefined || latest.dryRun !== dryRun || !latest.reason.startsWith(`${reason};`)) {
+  const idle = ledger.finished === null && deps.base !== undefined
+    ? ledger.currentSlot === null ? "schedule-not-started" : ledger.currentSlotTaken ? "schedule-slot-filled" : null
+    : null;
+  if (ledger.finished === null && idle === null) return null;
+  const reason = idle ?? `schedule-finished:${ledger.finished}`;
+  // The entry lane reports one candidate for a granted token at these two results (2.2); kept so the row reads as before.
+  const counts: MutableCounts = { events: [], startedAt: Date.now(), candidates: idle === null ? 0 : 1, refusals: 0, entries: 0, exits: 0, heldNoPrice: 0 };
+  if (!await sameAsLatestRun(deps, agent, reason, dryRun)) {
     observe(counts, { stage: "cycle", code: reason });
     await deps.positions.insertRun({ agentId: agent.id, ownerAddress: agent.ownerAddress, dryRun, reason: runReason(reason, counts),
-      events: counts.events ?? [], candidates: 0, refusals: 0, entries: 0, exits: 0 });
+      events: counts.events ?? [], candidates: counts.candidates, refusals: 0, entries: 0, exits: 0 });
   }
   return { agentId: agent.id, dryRun, reason, ...counts };
 }
@@ -3721,6 +3734,11 @@ async function processAgent(
   }
   // The cycle that completed the slot already logged its outcome. Keep the polling result in memory.
   if (deps.base !== undefined && (reason === "portfolio-done" || reason === "portfolio-held") && !counts.events?.length)
+    return { agentId: agent.id, dryRun, reason, ...counts };
+  // Base Schedule: a result that repeats every cycle (a buy still settling, a refusal that has not changed) is logged once,
+  // on the cycle where it first appears. Only the Schedule lane returns `schedule-` reasons; a finish is logged by its own skip.
+  if (deps.base !== undefined && reason.startsWith("schedule-") && !reason.startsWith("schedule-finished:") && !counts.events?.length
+    && await sameAsLatestRun(deps, agent, reason, dryRun).catch(() => false))
     return { agentId: agent.id, dryRun, reason, ...counts };
   observe(counts, { stage: "cycle", code: reason });
   await deps.positions.insertRun({
