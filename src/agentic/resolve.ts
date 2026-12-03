@@ -1209,22 +1209,45 @@ export async function disposeBankrNoOperationOnce(deps: BankrDeps & { holder: st
  * on the pinned wallet, is the wallet's only open swap, is still open and held `no-response` with no hash, no witness and no
  * disposition, buys the pinned stock with the pinned USDC amount, and carries its own intact Bankr request; the hire bound to
  * the wallet is that order's Auto DCA hire on that stock; the send window (claim to claim + 120 s) is final and holds exactly
- * one wallet operation, the pinned one; that receipt verifies as this order's fill (exact input, output at or above both the
- * order's `minOutAtomic` and the request's `minBuyAmount`); and no other order is bound to the same operation. It then writes
- * the commit disposition and completes it through the resolver, as `dispose --commit-tx` does. Without `apply` it prints the
- * checks and writes nothing.
+ * two wallet operations, both pinned: Bankr's approval of exactly that USDC amount to the pinned spender (its receipt names
+ * the wallet only in that Approval and its own successful user operation), then the swap, each found alone in its part of
+ * the window (claim to the approval's second, the next second to the window's end); the swap receipt verifies as this
+ * order's fill (exact input, output at or above both the order's `minOutAtomic` and the request's `minBuyAmount`); and no
+ * other order is bound to the swap. It then writes the commit disposition and completes it through the resolver, as
+ * `dispose --commit-tx` does. Without `apply` it prints the checks and writes nothing.
  */
 export const LANDED_COMMIT_ONCE = { wallet: "0x1d18750722183838967ee023ba5a477f09359271",
   txHash: "0xd056cbd46aa51eff4c143852eeb469b6225d6625aee359c58dfe4a6dd9376375",
   userOpHash: "0xcc38ebb0b857f066c643b14eb26f7340878c9261465cdb7a536f281f10360ae8",
+  approvalTxHash: "0x436fbd0b10f033a6680f41bf91d722b9b90c93f1c9d90728efb94ad2cb39c0f0",
+  approvalAtMs: Date.parse("2026-12-03T09:53:04Z"), spender: "0x5567954cd026cebfe486062cb75848e0f1c12e58",
   stock: "0xb20000000000000000000078ee7ce2fe4908108c", amountAtomic: "20000000000000000000" } as const;
 export const LANDED_COMMIT_WINDOW_MS = 120_000;
+export type LandedCommitPin = { wallet: string; txHash: string; userOpHash: string; approvalTxHash: string; approvalAtMs: number; spender: string;
+  stock: string; amountAtomic: string };
+/** The pinned approval's receipt: successful, and naming the wallet only in one USDC Approval of exactly `raw` to the spender and in one successful user operation of the wallet. */
+export function landedApprovalUserOp(proof: AgenticReceipt | null, A: Hex, W: Address, spender: string, raw: bigint, anchor: bigint): Hex | null {
+  if (proof === null || proof.observation.chainId !== BASE_CHAIN_ID) return null;
+  const R = proof.observation.receipt;
+  if (R.status !== 1n || lower(R.transactionHash) !== A || R.blockNumber < anchor) return null;
+  let approvals = 0, userOp: Hex | null = null;
+  for (const log of R.logs) {
+    if (log.removed === true || !log.topics.some(topic => namesWallet(topic, W))) continue;
+    const emitter = lower(log.address), topic0 = lower(log.topics[0] ?? "");
+    if (emitter === lower(BASE_USDC) && topic0 === APPROVAL && log.topics.length === 3 && namesWallet(log.topics[1]!, W)
+      && lower(log.topics[2]!.slice(26)) === lower(spender.slice(2)) && /^0x[0-9a-f]{64}$/iu.test(log.data) && BigInt(log.data) === raw) { approvals += 1; continue; }
+    if (emitter === lower(BASE_ENTRYPOINT_07) && topic0 === EP07_USER_OPERATION_EVENT && log.topics.length === 4 && namesWallet(log.topics[2]!, W)
+      && userOp === null && log.data.length >= 130 && BigInt("0x" + log.data.slice(66, 130)) === 1n) { userOp = lower(log.topics[1]!) as Hex; continue; }
+    return null;
+  }
+  return approvals === 1 ? userOp : null;
+}
 export async function disposeBankrLandedOnce(deps: BankrDeps & { holder: string }, orderKey: string, apply: boolean,
-  pinned: { wallet: string; txHash: string; userOpHash: string; stock: string; amountAtomic: string } = LANDED_COMMIT_ONCE): Promise<Record<string, unknown>> {
+  pinned: LandedCommitPin = LANDED_COMMIT_ONCE): Promise<Record<string, unknown>> {
   const { store } = deps;
   const chain = deps.chain.at?.("finalized") ?? deps.chain;
-  const H = bankrHash(pinned.txHash), U = bankrHash(pinned.userOpHash);
-  if (H === null || U === null) throw new Error("AGENTIC_EXCEPTION_NOT_AUTHORIZED");
+  const H = bankrHash(pinned.txHash), U = bankrHash(pinned.userOpHash), A = bankrHash(pinned.approvalTxHash);
+  if (H === null || U === null || A === null || !Number.isSafeInteger(pinned.approvalAtMs)) throw new Error("AGENTIC_EXCEPTION_NOT_AUTHORIZED");
   const first = await store.getOrder(orderKey);
   if (first === null || first.kind !== "swap" || lower(first.walletAddress) !== lower(pinned.wallet)) throw new Error("AGENTIC_EXCEPTION_NOT_AUTHORIZED");
   const fence = await acquireAgenticFence(store, first.walletAddress, deps.holder);
@@ -1244,9 +1267,15 @@ export async function disposeBankrLandedOnce(deps: BankrDeps & { holder: string 
     const wallet = await store.byAgent(row.agentId), settings = wallet?.hireParams?.settings;
     const entry = await deps.journal.get(row.idempotencyKey);
     const others = (await store.orders()).filter(o => o.idempotencyKey !== row.idempotencyKey);
-    let discovery = "not-run";
-    const end = row.claimedAt! + LANDED_COMMIT_WINDOW_MS;
-    const op = await chain.portfolioBuyCandidate?.(row.walletAddress, BigInt(row.anchorBlock!), row.claimedAt!, end, reason => { discovery = reason; }, BASE_USDC) ?? null;
+    // The window in two contiguous parts on whole seconds (the discovery compares block seconds): [claim, approval], [approval + 1 s, end].
+    let approvalDiscovery = "not-run", discovery = "not-run";
+    const end = row.claimedAt! + LANDED_COMMIT_WINDOW_MS, anchor = BigInt(row.anchorBlock!);
+    const ordered = row.claimedAt! <= pinned.approvalAtMs && pinned.approvalAtMs + 1_000 <= end;
+    const approvalOp = !ordered ? null : await chain.portfolioBuyCandidate?.(row.walletAddress, anchor, row.claimedAt!, pinned.approvalAtMs,
+      reason => { approvalDiscovery = reason; }, BASE_USDC) ?? null;
+    const op = !ordered ? null : await chain.portfolioBuyCandidate?.(row.walletAddress, anchor, pinned.approvalAtMs + 1_000, end,
+      reason => { discovery = reason; }, BASE_USDC) ?? null;
+    const approvalUserOp = landedApprovalUserOp(await chain.receipt(A), A, row.walletAddress, pinned.spender, BigInt(row.amountAtomic!) / baseLaneFactor(BASE_USDC), anchor);
     const verdict = await verifyBankrSwap(chain, row, H);
     const fill = verdict?.kind === "fill" ? verdict : null;
     const checks = {
@@ -1254,9 +1283,12 @@ export async function disposeBankrLandedOnce(deps: BankrDeps & { holder: string 
         && lower(settings.dcaToken ?? "") === lower(pinned.stock),
       onlyOpenSwap: !others.some(o => o.kind === "swap" && o.outcome === "open" && lower(o.walletAddress) === lower(row.walletAddress)),
       journalOpen: entry?.state === "UNKNOWN" || entry?.state === "PENDING",
+      approvalAlone: approvalOp !== null && lower(approvalOp.transactionHash) === A && approvalUserOp !== null
+        && approvalOp.topics[0] === EP07_USER_OPERATION_EVENT && lower(approvalOp.topics[1] ?? "") === approvalUserOp,
+      approvalDiscovery: approvalOp === null ? (ordered ? approvalDiscovery : "window-order") : lower(approvalOp.transactionHash),
       uniqueOperationInWindow: op !== null && lower(op.transactionHash) === H
         && (op.topics[0] === EP07_USER_OPERATION_EVENT ? lower(op.topics[1] ?? "") === U : false),
-      discovery: op === null ? discovery : lower(op.transactionHash),
+      discovery: op === null ? (ordered ? discovery : "window-order") : lower(op.transactionHash),
       receiptVerified: fill !== null && fill.evidence.observation.chainId === BASE_CHAIN_ID && lower(fill.userOpHash) === U
         && (op === null || lower(fill.evidence.observation.receipt.blockHash) === lower(op.blockHash)),
       verdict: verdict === null ? "unavailable" : verdict.kind === "fill" ? "fill" : verdict.code,
@@ -1265,7 +1297,7 @@ export async function disposeBankrLandedOnce(deps: BankrDeps & { holder: string 
       output: fill === null ? null : { inputRaw: fill.flows.inputRaw.toString(), outputRaw: fill.flows.outputRaw.toString(), minOutAtomic: row.minOutAtomic,
         minBuyAmount: sent!.minBuyAmount, block: fill.evidence.observation.receipt.blockNumber.toString() },
     };
-    const ok = checks.dcaHire && checks.onlyOpenSwap && checks.journalOpen && checks.uniqueOperationInWindow && checks.receiptVerified
+    const ok = checks.dcaHire && checks.onlyOpenSwap && checks.journalOpen && checks.approvalAlone && checks.uniqueOperationInWindow && checks.receiptVerified
       && checks.meetsMinimum && checks.operationUnbound;
     if (!apply) return { orderKey, agentId: row.agentId, wallet: row.walletAddress, toToken: row.toToken, amountAtomic: row.amountAtomic,
       claimedAt: row.claimedAt, windowEndMs: end, anchorBlock: row.anchorBlock, txHash: H, userOpHash: U, checks, eligible: ok, live: false };
@@ -1273,7 +1305,8 @@ export async function disposeBankrLandedOnce(deps: BankrDeps & { holder: string 
     const receipt = fill.evidence.observation.receipt;
     const record: BankrDisposition = { v: 1, direction: "commit", branch: "operator-landed-once", hash: H, userOpHash: fill.userOpHash,
       block: { number: receipt.blockNumber.toString(), hash: lower(receipt.blockHash) as Hex },
-      witness: { source: "operator-chain-evidence", ruling: "2026-12-03", window: { startMs: row.claimedAt, endMs: end } }, quiescence: null, recordedAtMs: await store.now() };
+      witness: { source: "operator-chain-evidence", ruling: "2026-12-03", approval: A, window: { startMs: row.claimedAt, approvalAtMs: pinned.approvalAtMs, endMs: end } },
+      quiescence: null, recordedAtMs: await store.now() };
     const recorded = await store.reserveBankrBinding(row, { txHash: H, userOpHash: fill.userOpHash }, record, { fence });
     if (recorded === null || recorded === "op-already-bound") throw new Error("AGENTIC_DISPOSITION_CONFLICT");
     await resolveBankrOrder(deps, recorded, fence);
