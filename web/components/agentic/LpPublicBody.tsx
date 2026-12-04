@@ -22,10 +22,18 @@ import { LP_ORIENTATION, LP_SPACING, lpPositionAmounts, lpPriceText, lpSpotPrice
   type LpAmounts, type LpHireSettings, type LpPublicView } from "@/lib/agenticLp";
 import { formatPrice } from "@/lib/lp/range";
 
-const DUST_EXPLAINER = "Assets the last mint could not add to the position. They stay in the Bankr Wallet and are added back on the next rebalance or compound.";
+const DUST_EXPLAINER = "Assets a mint or compound could not add to the position, valued at the pool price. They stay in the Bankr Wallet; the agent does not reuse them.";
 const words = (code: string) => code.replaceAll("-", " ");
 const usdc = (raw: string) => `${formatUnits(BigInt(raw), 6)} USDC`;
 const num = (value: number, digits: number) => value.toLocaleString("en-US", { maximumFractionDigits: digits });
+const cents = (value: number) => value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** Operator 2026-12-04: dollars, and "< $0.1" under ten cents (USDC is read as USD). */
+export const lpUsd = (value: number | null) => value === null ? "-" : value === 0 ? "$0" : value < 0.1 ? "< $0.1" : `$${cents(value)}`;
+const signedUsd = (value: number) => `${value < 0 ? "-" : "+"}$${cents(Math.abs(value))}`;
+/** Both legs of a raw pair (USDC 6, stock 8) at the pool price, in USDC. */
+function pairValue(value: LpAmounts | null | undefined, price: number | null): number | null {
+  return value == null || price === null ? null : Number(formatUnits(BigInt(value.amount0), 6)) + Number(formatUnits(BigInt(value.amount1), 8)) * price;
+}
 
 function legs(value: LpAmounts | null, symbol: string): string {
   return value === null ? "Unavailable" : `${usdc(value.amount0)} · ${gridStockText(value.amount1, symbol)}`;
@@ -56,7 +64,7 @@ const txLink = (tx: string | null | undefined) => tx ? <a href={`https://basesca
   className="fl-btn fl-btn--ghost fl-btn--sm" style={{ gap: 5, textDecoration: "none" }}>Tx <Icon name="external" size={12} /></a> : null;
 
 export function LpPublicBody({ lp, capital, hire = null, refresh }: { lp: LpPublicView; capital: string | null; hire?: LpHireSettings | null; refresh(): void }) {
-  const { position, phase, lastAction, transactions, pending, pendingWitnesses } = lp;
+  const { position, phase, transactions, pending, pendingWitnesses } = lp;
   const [tab, setTab] = React.useState("Overview");
   const [expanded, setExpanded] = React.useState(true);
   const stock = lp.stock.toLowerCase();
@@ -71,7 +79,15 @@ export function LpPublicBody({ lp, capital, hire = null, refresh }: { lp: LpPubl
   const amounts = position === null || market === null ? null : lpPositionAmounts(position.liquidity, position.tickLower, position.tickUpper, market.sqrtPriceX96);
   const value = amounts === null || price === null ? null : amounts.usdc + amounts.stock * price;
   const split = amounts === null || price === null || value === null || value <= 0 ? null : Math.round((amounts.usdc / value) * 1000) / 10;
-  const feesValue = price === null ? null : Number(formatUnits(BigInt(lp.claimedFees.amount0), 6)) + Number(formatUnits(BigInt(lp.claimedFees.amount1), 8)) * price;
+  const claimedValue = pairValue(lp.claimedFees, price), unclaimedValue = lp.fees === null ? 0 : pairValue(lp.fees, price);
+  const feesValue = claimedValue === null || unclaimedValue === null ? null : claimedValue + unclaimedValue;
+  const residualValue = pairValue(lp.residual, price), inWalletValue = pairValue(lp.inWallet, price);
+  // PnL since hire: what the hire holds now at the pool price (the position, its uncollected fees, the dust and the assets of an
+  // operation in flight) against the capital. Collected and compounded fees are already inside these, so they are not added again.
+  const capitalUsdc = capital !== null && /^\d+$/u.test(capital) ? Number(BigInt(capital) / 10n ** 12n) / 1e6 : null;
+  const held = residualValue === null || inWalletValue === null || unclaimedValue === null || position !== null && value === null ? null
+    : (value ?? 0) + unclaimedValue + residualValue + inWalletValue;
+  const pnl = held === null || capitalUsdc === null || capitalUsdc <= 0 ? null : held - capitalUsdc;
   const geometry = market === null ? null : {
     spacing: LP_SPACING, currentTick: market.tick, currentTickAsOfMs: market.blockTimestampMs,
     orientation: { ...LP_ORIENTATION, symbol0: "USDC", symbol1: symbol }, display: { invert: false },
@@ -86,11 +102,15 @@ export function LpPublicBody({ lp, capital, hire = null, refresh }: { lp: LpPubl
       <MetricTile label="Delegated" value={gridLaneUsdcText(capital)} />
       <MetricTile label="Execution model" value="Custom"
         note={hire === null ? undefined : `${hire.arMode === "swapless" ? "Wait for re-entry" : "Both ways"} · Auto-compound ${hire.acEnabled ? "on" : "off"}`} />
-      <MetricTile label="PnL since hire" value="-" title="Not tracked on Base" note="Not tracked" />
-      <MetricTile label="Fees earned" value={feesValue === null ? "-" : `${num(feesValue, 4)} USDC`} note={legs(lp.claimedFees, symbol)}
-        title="Fees collected, valued at the pool price" />
+      <MetricTile label="PnL since hire" value={pnl === null ? "-" : signedUsd(pnl)} tone={pnl === null || Math.abs(pnl) < 0.005 ? "flat" : pnl < 0 ? "loss" : "profit"}
+        note={pnl === null || capitalUsdc === null ? undefined : `${pnl < 0 ? "" : "+"}${((pnl / capitalUsdc) * 100).toFixed(2)}% · at pool price, gas excluded`}
+        title="Position, uncollected fees, dust and in-flight assets at the pool price, minus the capital. ETH spent on gas is not counted." />
+      <MetricTile label="Fees earned" value={lpUsd(feesValue)}
+        note={claimedValue === null || unclaimedValue === null ? undefined : `Collected ${lpUsd(claimedValue)} · Unclaimed ${lpUsd(unclaimedValue)}`}
+        title={`Collected ${legs(lp.claimedFees, symbol)}; unclaimed ${legs(lp.fees, symbol)}`} />
       <MetricTile label={<span style={{ display: "flex", alignItems: "center", gap: 6 }}>Dust <InfoHint text={DUST_EXPLAINER} /></span>}
-        value={<span style={{ font: "var(--weight-medium) var(--text-lg)/1.3 var(--font-mono)", overflowWrap: "anywhere" }}>{legs(lp.residual, symbol)}</span>} />
+        value={lpUsd(residualValue)} note={`${num(Number(formatUnits(BigInt(lp.residual.amount0), 6)), 3)} USDC · ${num(Number(formatUnits(BigInt(lp.residual.amount1), 8)), 3)} ${symbol}`}
+        title={legs(lp.residual, symbol)} />
     </div>
 
     <div style={{ marginBottom: 16 }}>
@@ -150,13 +170,15 @@ export function LpPublicBody({ lp, capital, hire = null, refresh }: { lp: LpPubl
             </div>
             <div role="cell">
               {amounts === null ? <div title={position === null ? "waiting for the agent to record this position's NFT" : "pool price unavailable"}>-</div> : <>
-                <div>{num(amounts.usdc, 3)} USDC / {num(amounts.stock, 6)} {symbol}</div>
+                <div style={{ whiteSpace: "nowrap" }}>{num(amounts.usdc, 3)} USDC / {num(amounts.stock, 3)} {symbol}</div>
                 <small style={{ color: "var(--text-subtle)", display: "block", maxWidth: 230 }}>{split === null ? "split unavailable" : `${split}% / ${(100 - split).toFixed(1)}%`}</small>
               </>}
             </div>
             <div role="cell" title="Not tracked on Base">-</div>
             <div role="cell" title="Positions are never staked">-</div>
-            <div role="cell" title="Unclaimed fees (estimate)">{lp.fees === null ? "-" : legs(lp.fees, symbol)}</div>
+            <div role="cell" title={lp.fees === null ? "Unclaimed fees are read on the agent's compound check" : `Unclaimed fees (estimate): ${legs(lp.fees, symbol)}`}>
+              {lp.fees === null ? "-" : lpUsd(pairValue(lp.fees, price))}
+            </div>
             <div role="cell" style={{ display: "flex", justifyContent: "center", alignItems: "center" }}>
               <Button variant="ghost" size="sm" className="fl-lp-range-toggle" disabled={range === null}
                 title={expanded ? "Hide liquidity chart" : "View liquidity chart"} aria-expanded={expanded} aria-label="Range" aria-pressed={expanded}
@@ -180,7 +202,6 @@ export function LpPublicBody({ lp, capital, hire = null, refresh }: { lp: LpPubl
             <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 12, flexWrap: "wrap" }}>
               <span>MIN {lpPriceText(range.tickUpper)} · MAX {lpPriceText(range.tickLower)} USDC/{symbol}</span>
               <span>{hire === null ? "- rotation settings unavailable" : hire.arMode === "swapless" ? "Wait for re-entry" : "Both ways"}</span>
-              <span>Compounded {legs(lp.compounded, symbol)}</span>
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 16, marginTop: 12, font: "var(--type-mono-xs)" }}>
               {inside === null ? <span>RANGE NOT READ</span> : inside ? <span>{through}% THROUGH BAND</span> : <>
@@ -195,18 +216,11 @@ export function LpPublicBody({ lp, capital, hire = null, refresh }: { lp: LpPubl
       </div>
 
       <dl data-testid="lp-facts" style={{ display: "flex", flexWrap: "wrap", gap: "8px 24px", margin: 0, padding: 16, borderTop: "1px solid var(--line-1)", font: "var(--type-mono-xs)" }}>
-        {([
-          ["Status", words(phase)],
-          ["Last action", lastAction === null ? "-" : words(lastAction)],
-          ["Residual assets", legs(lp.residual, symbol)],
-          ...(lp.feeResidual === undefined ? [] : [["Fees included in residual assets", legs(lp.feeResidual, symbol)] as const]),
-          ["Sequence assets in wallet", legs(lp.inWallet, symbol)],
-          ["Unclaimed fees (estimate)", legs(lp.fees, symbol)],
-          ["Compounded", legs(lp.compounded, symbol)],
-        ] as const).map(([label, text]) => <div key={label} style={{ display: "flex", gap: 6 }}>
-          <dt style={{ color: "var(--text-subtle)" }}>{label}</dt>
-          <dd style={{ margin: 0, color: "var(--ink-1)" }}>{text}</dd>
-        </div>)}
+        {/* Operator 2026-12-04: only Compounded stays under the table. */}
+        <div style={{ display: "flex", gap: 6 }}>
+          <dt style={{ color: "var(--text-subtle)" }}>Compounded</dt>
+          <dd style={{ margin: 0, color: "var(--ink-1)" }}>{legs(lp.compounded, symbol)}</dd>
+        </div>
       </dl>
       {lp.feeAttributionIncomplete === true ? <p style={{ color: "var(--text-subtle)", padding: "0 16px 16px", margin: 0 }}>Some withdrawn assets could not be verified as fees. The fee totals include verified amounts only.</p> : null}
     </Panel>}
