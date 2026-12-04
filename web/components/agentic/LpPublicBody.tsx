@@ -27,8 +27,8 @@ const words = (code: string) => code.replaceAll("-", " ");
 const usdc = (raw: string) => `${formatUnits(BigInt(raw), 6)} USDC`;
 const num = (value: number, digits: number) => value.toLocaleString("en-US", { maximumFractionDigits: digits });
 const cents = (value: number) => value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-/** Operator 2026-12-04: dollars, and "< $0.1" under ten cents (USDC is read as USD). */
-export const lpUsd = (value: number | null) => value === null ? "-" : value === 0 ? "$0" : value < 0.1 ? "< $0.1" : `$${cents(value)}`;
+/** Operator 2026-12-04: dollars, and "<$0.1" under ten cents (USDC is read as USD). */
+export const lpUsd = (value: number | null) => value === null ? "-" : value === 0 ? "$0" : value < 0.1 ? "<$0.1" : `$${cents(value)}`;
 const signedUsd = (value: number) => `${value < 0 ? "-" : "+"}$${cents(Math.abs(value))}`;
 /** Both legs of a raw pair (USDC 6, stock 8) at the pool price, in USDC. */
 function pairValue(value: LpAmounts | null | undefined, price: number | null): number | null {
@@ -88,6 +88,7 @@ export function LpPublicBody({ lp, capital, hire = null, refresh }: { lp: LpPubl
   const held = residualValue === null || inWalletValue === null || unclaimedValue === null || position !== null && value === null ? null
     : (value ?? 0) + unclaimedValue + residualValue + inWalletValue;
   const pnl = held === null || capitalUsdc === null || capitalUsdc <= 0 ? null : held - capitalUsdc;
+  const pnlTone = pnl === null || Math.abs(pnl) < 0.005 ? "flat" : pnl < 0 ? "loss" : "profit";
   const geometry = market === null ? null : {
     spacing: LP_SPACING, currentTick: market.tick, currentTickAsOfMs: market.blockTimestampMs,
     orientation: { ...LP_ORIENTATION, symbol0: "USDC", symbol1: symbol }, display: { invert: false },
@@ -102,11 +103,10 @@ export function LpPublicBody({ lp, capital, hire = null, refresh }: { lp: LpPubl
       <MetricTile label="Delegated" value={gridLaneUsdcText(capital)} />
       <MetricTile label="Execution model" value="Custom"
         note={hire === null ? undefined : `${hire.arMode === "swapless" ? "Wait for re-entry" : "Both ways"} · Auto-compound ${hire.acEnabled ? "on" : "off"}`} />
-      <MetricTile label="PnL since hire" value={pnl === null ? "-" : signedUsd(pnl)} tone={pnl === null || Math.abs(pnl) < 0.005 ? "flat" : pnl < 0 ? "loss" : "profit"}
-        note={pnl === null || capitalUsdc === null ? undefined : `${pnl < 0 ? "" : "+"}${((pnl / capitalUsdc) * 100).toFixed(2)}% · at pool price, gas excluded`}
+      <MetricTile label="PnL since hire" value={pnl === null ? "-" : signedUsd(pnl)} tone={pnlTone}
+        delta={pnl === null || capitalUsdc === null ? undefined : `${pnl < 0 ? "" : "+"}${((pnl / capitalUsdc) * 100).toFixed(2)}%`} deltaTone={pnlTone}
         title="Position, uncollected fees, dust and in-flight assets at the pool price, minus the capital. ETH spent on gas is not counted." />
       <MetricTile label="Fees earned" value={lpUsd(feesValue)}
-        note={claimedValue === null || unclaimedValue === null ? undefined : `Collected ${lpUsd(claimedValue)} · Unclaimed ${lpUsd(unclaimedValue)}`}
         title={`Collected ${legs(lp.claimedFees, symbol)}; unclaimed ${legs(lp.fees, symbol)}`} />
       <MetricTile label={<span style={{ display: "flex", alignItems: "center", gap: 6 }}>Dust <InfoHint text={DUST_EXPLAINER} /></span>}
         value={lpUsd(residualValue)} note={`${num(Number(formatUnits(BigInt(lp.residual.amount0), 6)), 3)} USDC · ${num(Number(formatUnits(BigInt(lp.residual.amount1), 8)), 3)} ${symbol}`}
