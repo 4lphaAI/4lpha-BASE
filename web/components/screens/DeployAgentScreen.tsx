@@ -2452,8 +2452,8 @@ function LegacyDeployAgentScreen({ kind, go }) {
     instructions: tradfiDca || tradfiSmart || String(values.instructions ?? "").trim() === "" ? null : String(values.instructions), skillMarkdown: tradfiDca || tradfiSmart ? null : values.skillFile?.text ?? null,
     ...(tradfiV2 ? {
       settlementAsset: "USDT" as const,
-      // PORTFOLIO-SPEC 11.1 (P5-D2, hotfix 2026-12-03): the smallest Smart Portfolio trade is 0.5 USDC on Base.
-      minEntryWei: tradfiDca ? dcaBaseWei.toString(10) : tradfiSmart ? (5n * 10n ** 17n).toString(10) : parseBnbToWei(String(tradfiSchedule ? values.schedAmount ?? "0" : values.minEntry ?? "0")).toString(10),
+      // PORTFOLIO-SPEC 11.1 (P5-D2, hotfix 2026-12-04): the smallest Smart Portfolio trade is 0.1 USDC on Base, as BSC.
+      minEntryWei: tradfiDca ? dcaBaseWei.toString(10) : tradfiSmart ? (10n ** 17n).toString(10) : parseBnbToWei(String(tradfiSchedule ? values.schedAmount ?? "0" : values.minEntry ?? "0")).toString(10),
       capitalQuoteWei: tradfiDca ? dcaCapitalWei.toString(10) : parseBnbToWei(String(values.capital ?? "0")).toString(10),
       cmcNewsEnabled: tradfiSchedule || tradfiDca ? false : tradfiSmart ? false : values.cmcHub === true,
       ...(tradfiSchedule ? {

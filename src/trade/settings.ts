@@ -592,7 +592,7 @@ export function parseTradeSettings(value: unknown): TradeSettingsParseResult {
     if (BigInt(entryWei) !== capital) return fail("Portfolio entryWei must equal capitalQuoteWei.");
     if (BigInt(value["minEntryWei"] as string) !== PORTFOLIO_MIN_LEG_WEI
       && BigInt(value["minEntryWei"] as string) !== PORTFOLIO_BASE_MIN_LEG_WEI
-      && BigInt(value["minEntryWei"] as string) !== PORTFOLIO_LEGACY_MIN_LEG_WEI) return fail("Portfolio minEntryWei must equal 0.1 USDT, 0.5 USDC on Base (or 1 USDT for earlier agents).");
+      && BigInt(value["minEntryWei"] as string) !== PORTFOLIO_LEGACY_MIN_LEG_WEI) return fail("Portfolio minEntryWei must equal 0.1 USDT (or 0.5 or 1 USDT for earlier agents).");
     if (maxOpenPositions !== 1) return fail("Portfolio maxOpenPositions must equal 1.");
     if (takeProfitBps !== null || stopLossBps !== null || maxHoldSec !== null) return fail("Portfolio exits must be unset.");
     if (value["crashProtection"] !== false) return fail("Portfolio crashProtection must be false.");
