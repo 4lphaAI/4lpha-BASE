@@ -405,8 +405,8 @@ export function AgenticDeployModal({ settings, lendingPreview, go, blockedReason
     <div role="dialog" aria-modal="true" aria-label={"Deploy " + agentLabel} ref={lending ? lendingDialog : undefined} tabIndex={lending ? -1 : undefined}
       onKeyDown={lending ? trapLendingFocus : undefined}
       style={{ width: "100%", maxWidth: 520, display: "grid", gap: 16, padding: 20, borderRadius: "var(--radius-md)", background: "var(--surface-card)", border: "1px solid var(--border-card)", boxShadow: "0 24px 60px rgba(0,0,0,0.45)",
-        ...(lending ? { maxHeight: "calc(100dvh - 32px)", overflowY: "auto" } : {}) }}>
-      {lendingPlacement !== null ? <div style={{ display: "grid", gap: 12, maxHeight: "82vh", overflowY: "auto" }}>
+        ...(lending ? { maxHeight: "calc(100dvh / var(--app-zoom, 1) - 32px)", overflowY: "auto" } : {}) }}>
+      {lendingPlacement !== null ? <div style={{ display: "grid", gap: 12, maxHeight: "calc(82vh / var(--app-zoom, 1))", overflowY: "auto" }}>
         <BaseLendingPlacement {...lendingPlacement} go={go} />
         <Button variant="ghost" onClick={onClose}>Close</Button>
       </div> : <>
@@ -419,7 +419,7 @@ export function AgenticDeployModal({ settings, lendingPreview, go, blockedReason
         <span style={{ font: "var(--weight-regular) var(--text-xs)/1 var(--font-mono)", color: "var(--text-subtle)" }}>{started !== null ? "Started" : STEP_TITLES[step - 1]}</span>
       </div>
 
-      <div style={{ display: "grid", gap: 14, alignContent: "start", gridAutoRows: "max-content", maxHeight: "min(600px, 68vh)", overflowY: "auto", paddingRight: 2, paddingBottom: 1 }}>
+      <div style={{ display: "grid", gap: 14, alignContent: "start", gridAutoRows: "max-content", maxHeight: "min(600px, calc(68vh / var(--app-zoom, 1)))", overflowY: "auto", paddingRight: 2, paddingBottom: 1 }}>
         {/* AI-TRADE-SPEC 11.1, 5.4 (P4-D11). */}
         {started === null && step === 1 && ai ? <p style={body}>This agent sells only what it bought itself. Other stock in this wallet stays untouched.</p> : null}
         {lending && resumeLending !== null && (step === 1 || step === 4) ? <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>

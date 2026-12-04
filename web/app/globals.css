@@ -725,6 +725,17 @@
 /* ── 4lpha base reset ────────────────────────────────────────────── */
 *, *::before, *::after { box-sizing: border-box; }
 
+/* App scale (operator, 2026-12-04): the whole app reads 10% larger on desktop, as a 110% browser zoom.
+   Sizes are px almost everywhere, so CSS zoom is the only lever that scales them all. The gate is the
+   largest max-width breakpoint (1120px) times 1.1, so the zoomed layout never falls under a breakpoint
+   and phones and tablets are unchanged. Zoom also inflates vh and dvh: every viewport-unit size divides
+   by --app-zoom, and code that maps pointer or window coordinates to CSS px reads it too (SigmaPet). */
+:root { --app-zoom: 1; }
+@media (min-width: 1232px) {
+  :root { --app-zoom: 1.1; }
+  html { zoom: var(--app-zoom); }
+}
+
 body {
   margin: 0;
   background: var(--bg-page);
@@ -1219,7 +1230,7 @@ button { font: inherit; color: inherit; }
   .fl-position-table{overflow-x:auto!important;overscroll-behavior-inline:contain}
   .fl-position-table > div{min-width:780px}
 
-  .fl-modal{max-height:calc(100dvh - 8px);overflow:hidden}
+  .fl-modal{max-height:calc(100dvh / var(--app-zoom) - 8px);overflow:hidden}
   .fl-modal__head{padding:20px 18px 16px}
   .fl-modal__body{padding:0 18px 18px;overflow-y:auto;overscroll-behavior:contain}
   .fl-modal__foot{flex-wrap:wrap;padding:16px 18px calc(16px + env(safe-area-inset-bottom))}
@@ -1343,8 +1354,8 @@ button { font: inherit; color: inherit; }
 
 .fl-trade-heading-end { text-align:right; }
 .fl-run-feed { padding:16px; }
-.fl-run-scroll { max-height:min(560px,65vh); overflow-y:auto; overscroll-behavior-y:contain; scrollbar-gutter:stable; scrollbar-width:thin; scrollbar-color:var(--text-subtle) transparent; }
-.fl-trade-scroll { max-height:min(640px,70vh); overflow-y:auto; overscroll-behavior-y:contain; scrollbar-gutter:stable; scrollbar-width:thin; scrollbar-color:var(--text-subtle) transparent; }
+.fl-run-scroll { max-height:min(560px,calc(65vh / var(--app-zoom))); overflow-y:auto; overscroll-behavior-y:contain; scrollbar-gutter:stable; scrollbar-width:thin; scrollbar-color:var(--text-subtle) transparent; }
+.fl-trade-scroll { max-height:min(640px,calc(70vh / var(--app-zoom))); overflow-y:auto; overscroll-behavior-y:contain; scrollbar-gutter:stable; scrollbar-width:thin; scrollbar-color:var(--text-subtle) transparent; }
 .fl-trade-scroll:focus-visible { outline:2px solid var(--cat-yield); outline-offset:-2px; }
 .fl-run-scroll:focus-visible { outline:2px solid var(--cat-yield); outline-offset:3px; }
 .fl-run-filters { display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap; }

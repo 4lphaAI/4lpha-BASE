@@ -27,6 +27,18 @@ import {
 
 const PET_SIZE = 82;
 
+/* The app is CSS-zoomed on desktop (`--app-zoom` in app/globals.css). Pointer and window sizes are
+   viewport px while the pet's transform is page px inside the zoom, so both are divided by it. */
+function appZoom(): number {
+  const zoom = Number.parseFloat(getComputedStyle(document.documentElement).zoom);
+  return Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+}
+
+function viewportInPagePx(): { height: number; width: number } {
+  const zoom = appZoom();
+  return { height: window.innerHeight / zoom, width: window.innerWidth / zoom };
+}
+
 export function SigmaPet({ route }: { route: string }) {
   const dragRef = React.useRef<{
     moved: boolean;
@@ -77,11 +89,11 @@ export function SigmaPet({ route }: { route: string }) {
       // Bottom-right corner by default: the pet is fixed, so it overlaps
       // whatever scrolls under it, and the corner is where a viewer expects a
       // mascot rather than in the middle of a deploy form. Draggable from there.
+      const viewport = viewportInPagePx();
       const fallback = {
-        x: window.innerWidth - PET_SIZE - 24,
-        y: Math.max(96, window.innerHeight - PET_SIZE - 24),
+        x: viewport.width - PET_SIZE - 24,
+        y: Math.max(96, viewport.height - PET_SIZE - 24),
       };
-      const viewport = { height: window.innerHeight, width: window.innerWidth };
       updatePosition(clampSigmaPosition(stored ?? fallback, PET_SIZE, viewport));
       setReady(true);
     }
@@ -112,10 +124,11 @@ export function SigmaPet({ route }: { route: string }) {
 
   function handlePointerDown(event: React.PointerEvent<HTMLButtonElement>) {
     if (isGreetingBubble) setGreetingDismissed(true);
+    const zoom = appZoom();
     dragRef.current = {
       moved: false,
-      offsetX: event.clientX - position.x,
-      offsetY: event.clientY - position.y,
+      offsetX: event.clientX / zoom - position.x,
+      offsetY: event.clientY / zoom - position.y,
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
@@ -134,11 +147,12 @@ export function SigmaPet({ route }: { route: string }) {
       dispatchSigmaPetReaction("sigma.drag", { cooldownMs: 8_000, force: true });
     }
 
+    const zoom = appZoom();
     updatePosition(
       clampSigmaPosition(
-        { x: event.clientX - drag.offsetX, y: event.clientY - drag.offsetY },
+        { x: event.clientX / zoom - drag.offsetX, y: event.clientY / zoom - drag.offsetY },
         PET_SIZE,
-        { height: window.innerHeight, width: window.innerWidth },
+        viewportInPagePx(),
       ),
     );
   }

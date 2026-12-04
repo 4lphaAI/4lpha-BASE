@@ -214,7 +214,7 @@ export function DeployRunModal(props: {
       style={{ position: "fixed", inset: 0, zIndex: 58, display: "grid", placeItems: "center", padding: 16, background: "rgba(6,8,10,0.62)", backdropFilter: "blur(3px)" }}>
       <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} className="fl-dp-anim fl-dp-in"
         onKeyDown={(event) => { if (event.key === "Escape") hide(); }}
-        style={{ width: "100%", maxWidth: 440, maxHeight: "calc(100vh - 32px)", overflowY: "auto", display: "grid", gap: 16, padding: 20, borderRadius: "var(--radius-md)", background: "var(--surface-card)", border: "1px solid var(--border-card)", boxShadow: "0 24px 60px rgba(0,0,0,0.45)" }}>
+        style={{ width: "100%", maxWidth: 440, maxHeight: "calc(100vh / var(--app-zoom, 1) - 32px)", overflowY: "auto", display: "grid", gap: 16, padding: 20, borderRadius: "var(--radius-md)", background: "var(--surface-card)", border: "1px solid var(--border-card)", boxShadow: "0 24px 60px rgba(0,0,0,0.45)" }}>
         <div style={{ display: "grid", gap: 10 }}>
           <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 12 }}>
             <span style={{ font: "var(--weight-semibold) var(--text-md)/1.2 var(--font-sans)", color: "var(--ink-1)" }}>{title}</span>

@@ -286,7 +286,9 @@ export function MarketChart({ kind, address, title, candles: suppliedCandles, ma
   }, [meta, title]);
 
   if (embedded) {
-    return <div ref={containerRef} style={{ width: "100%", height, display: "block" }} data-testid="candlestick-chart" />;
+    // zoom cancels the desktop app zoom (globals.css --app-zoom): lightweight-charts maps the pointer in
+    // visual px but draws in layout px, so inside a zoom its crosshair drifts off the cursor.
+    return <div ref={containerRef} style={{ width: "100%", height, display: "block", zoom: "calc(1 / var(--app-zoom, 1))" }} data-testid="candlestick-chart" />;
   }
 
   return (

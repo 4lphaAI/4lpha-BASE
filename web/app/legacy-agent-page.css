@@ -18,8 +18,8 @@ button, a { font: inherit; }
 button { color: inherit; }
 a { color: inherit; text-decoration: none; }
 
-.app-frame { min-height: 100vh; display: grid; grid-template-columns: 224px minmax(0, 1fr); background: radial-gradient(circle at 70% -10%, rgba(44, 211, 145, 0.055), transparent 30%), var(--bg); }
-.sidebar { position: sticky; top: 0; height: 100vh; padding: 26px 18px; border-right: 1px solid var(--line); display: flex; flex-direction: column; background: rgba(8, 10, 14, 0.86); }
+.app-frame { min-height: calc(100vh / var(--app-zoom, 1)); display: grid; grid-template-columns: 224px minmax(0, 1fr); background: radial-gradient(circle at 70% -10%, rgba(44, 211, 145, 0.055), transparent 30%), var(--bg); }
+.sidebar { position: sticky; top: 0; height: calc(100vh / var(--app-zoom, 1)); padding: 26px 18px; border-right: 1px solid var(--line); display: flex; flex-direction: column; background: rgba(8, 10, 14, 0.86); }
 .brand { display: flex; align-items: center; gap: 10px; padding: 0 10px 28px; font-size: 20px; font-weight: 750; letter-spacing: -0.04em; }
 .brand-mark { display: grid; place-items: center; width: 29px; height: 29px; border-radius: 9px; color: #07100c; background: var(--green); font-weight: 900; transform: skew(-7deg); }
 .sidebar nav, .sidebar-bottom { display: grid; gap: 5px; }
@@ -74,7 +74,8 @@ h1, h2, p { margin: 0; }
 .timeframes button:hover { color: #dce2e9; }
 .timeframes button.active { color: #eafff5; background: #1b3a2f; box-shadow: inset 0 0 0 1px rgba(44,211,145,.15); }
 .chart-shell { position: relative; min-height: 470px; background: #0b0d12; }
-.chart-canvas { width: 100%; height: 470px; }
+/* zoom cancels the desktop app zoom (globals.css --app-zoom): lightweight-charts maps the pointer in visual px but draws in layout px. */
+.chart-canvas { width: 100%; height: 470px; zoom: calc(1 / var(--app-zoom, 1)); }
 .chart-status { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 10px; color: #929aa7; background: rgba(11,13,18,.68); backdrop-filter: blur(2px); font-size: 12px; }
 .spinner { width: 15px; height: 15px; border: 2px solid rgba(255,255,255,.13); border-top-color: var(--green); border-radius: 50%; animation: spin .75s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
