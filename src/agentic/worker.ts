@@ -538,9 +538,15 @@ async function runGridFastPass(input: AgenticCycleInput, pending: Map<string, Sc
   }
 }
 
-export function startAgenticLane(input: AgenticCycleInput, options: { dryRun: boolean; once: boolean }) {
+/** LP-SAMPLING-SPEC 2: the LP and lending pass runs beside the main cycle, this often (start to start). */
+export const AGENTIC_RESERVE_PASS_MS = 5_000;
+
+export function startAgenticLane(input: AgenticCycleInput, options: { dryRun: boolean; once: boolean;
+  /** LP-SAMPLING-SPEC 2.5, test seam: the main cycle. Production never passes it. */ cycle?: typeof runAgenticCycle }) {
+  const cycle = options.cycle ?? runAgenticCycle;
   let stopping = false;
   let wake: (() => void) | null = null;
+  let reserveWake: (() => void) | null = null;
   // 17: aligned is this process's meme flag, read once at boot (no new flag).
   const aligned = input.memeEnabled ?? agenticMemeEnabled(process.env);
   const finalityCursors: NonNullable<Parameters<typeof runAgenticCycle>[1]>["finalityCursors"] = options.once ? undefined : new Map();
@@ -557,43 +563,52 @@ export function startAgenticLane(input: AgenticCycleInput, options: { dryRun: bo
   const onGridWake: GridWake = (pairingId, activity, delayMs = GRID_LATEST_SAMPLE_MS) => {
     pending.set(pairingId, { activity, due: Date.now() + Math.max(GRID_LATEST_SAMPLE_MS, delayMs) });
   };
-  const done = (async () => {
+  // LP-SAMPLING-SPEC 2.1: the LP and lending steps run in their own loop, so a main cycle that fills the minute no longer
+  // spaces LP samples past LP_MAX_HEAD_AGE_MS. Each step still takes the wallet fence and checks canClaim (2.2).
+  const reserveDone = (async () => {
+    if (!fastLp && !hostedLending) return;
+    while (!stopping) {
+      const start = Date.now();
+      if (fastLp || fastLending) {
+        try {
+          for (const row of await input.store.wallets()) {
+            if (stopping || !input.instance.canClaim) break;
+            if (fastLp && isLpRow(row)) await runBaseLpStep(input, row, row.state === "bound" && input.lpEnabled !== true);
+            if (fastLending && isLendingRow(row)) await runBaseLendingStep(input, row, false);
+          }
+        } catch { console.error("agentic_reserve_fast_pass_failed"); }
+      }
+      if (stopping) break;
+      const delay = Math.max(0, AGENTIC_RESERVE_PASS_MS - (Date.now() - start));
+      await new Promise<void>(resolve => { const timer = setTimeout(resolve, delay); reserveWake = () => { clearTimeout(timer); resolve(); }; });
+      reserveWake = null;
+    }
+  })();
+  const mainDone = (async () => {
     let nextCycleAt = 0;
-    let nextLpAt = 0;
     do {
       const start = Date.now();
       if (start >= nextCycleAt) {
         pending.clear();
-        try { await runAgenticCycle(input, { dryRun: options.dryRun, ...(hostedGrid ? { gridShiftLatest: true } : {}),
+        try { await cycle(input, { dryRun: options.dryRun, ...(hostedGrid ? { gridShiftLatest: true } : {}),
           ...(fastGrid ? { onGridWake } : {}), ...(finalityCursors === undefined ? {} : { finalityCursors }) });
           if (hostedLending && !input.lendingEnabled) fastLending = (await input.store.wallets()).some(row => isLendingRow(row) && (row.state === "bound" || row.state === "ending"));
         }
         catch { console.error("agentic_lane_failed"); }
         const now = Date.now();
         nextCycleAt = now + agenticLaneSleepMs(now, start, aligned);
-      } else {
-        if (fastGrid) await runGridFastPass(input, pending, onGridWake);
-        if ((fastLp || fastLending) && start >= nextLpAt) {
-          try {
-            for (const row of await input.store.wallets()) {
-              if (stopping || !input.instance.canClaim) break;
-              if (fastLp && isLpRow(row)) await runBaseLpStep(input, row, row.state === "bound" && input.lpEnabled !== true);
-              if (fastLending && isLendingRow(row)) await runBaseLendingStep(input, row, false);
-            }
-          } catch { console.error("agentic_reserve_fast_pass_failed"); }
-          nextLpAt = Date.now() + GRID_LATEST_SAMPLE_MS;
-        }
-      }
+      } else if (fastGrid) await runGridFastPass(input, pending, onGridWake);
       if (stopping || options.once) break;
       let next = nextCycleAt;
-      if (fastLp || fastLending) next = Math.min(next, nextLpAt);
       for (const work of pending.values()) next = Math.min(next, work.due);
       const delay = Math.max(0, next - Date.now());
       await new Promise<void>(resolve => { const timer = setTimeout(resolve, delay); wake = () => { clearTimeout(timer); resolve(); }; });
       wake = null;
     } while (!stopping);
   })();
-  return { done, stop() { stopping = true; input.instance.stopClaiming(); wake?.(); }, async close() {
-    stopping = true; input.instance.stopClaiming(); wake?.(); await done; await input.instance.finish(); await input.cmc.runtime.close();
+  const done = Promise.all([mainDone, reserveDone]).then(() => undefined);
+  const halt = (): void => { stopping = true; input.instance.stopClaiming(); wake?.(); reserveWake?.(); };
+  return { done, stop: halt, async close() {
+    halt(); await done; await input.instance.finish(); await input.cmc.runtime.close();
   } };
 }

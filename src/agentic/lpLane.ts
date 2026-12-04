@@ -28,6 +28,15 @@ const ticks = ({ tickLower, tickUpper }: LpRange): LpRange => ({ tickLower, tick
 const openingRange = (row: AgenticWallet): LpRange => ({ tickLower: row.hireParams!.settings.lpLowerTick!, tickUpper: row.hireParams!.settings.lpUpperTick! });
 const operation = (kind: LpOperation["kind"], range: LpRange, assets: LpPair = LP_EMPTY_PAIR): LpOperation =>
   ({ kind, range: ticks(range), assets, swapped: false, withdrawn: false, collected: false, side: null });
+/** LP-SAMPLING-SPEC 2.4: one log line when the reason a breach is (not) progressing changes for an agent, never per sample. */
+const breachReasons = new Map<string, string>();
+export function noteLpBreach(agentId: string, reason: string, log: (line: string) => void = line => console.warn(line)): void {
+  const kind = reason.split(" ")[0]!;
+  if (breachReasons.get(agentId) === kind) return;
+  breachReasons.set(agentId, kind);
+  log(`lp_breach ${agentId} ${reason}`);
+}
+
 const exitAllowed = (run: AgenticLpRun, now: number, holdMs: number): boolean =>
   lpExitAllowed(run.exits, now, holdMs) && (run.openedAt == null || lpExitAllowed([run.openedAt], now, holdMs));
 
@@ -228,12 +237,15 @@ async function observe(deps: LpDeps, row: AgenticWallet, run: AgenticLpRun, stat
   if (sample.block !== prior?.block) run.lastObservation = prior === null ? null : { number: prior.block.toString(), hash: prior.hash };
   run.breach = { ...sample, block: sample.block.toString(), tokenId: sample.tokenId.toString() };
   if (side !== null) {
+    const gap = prior !== null && prior.side === side && sample.block !== prior.block && sample.sinceMs === sample.timeMs ? sample.timeMs - prior.timeMs : null;
     if (sample.ready && exitAllowed(run, now, holdMs)) {
+      noteLpBreach(run.agentId, "ready");
       run.operation = operation("rotate", position);
       run.phase = "rotating";
-    }
+    } else noteLpBreach(run.agentId, sample.ready ? "exit-spacing" : gap !== null ? `gap ${gap}ms` : `out-of-range ${side} count ${sample.count}`);
     return;
   }
+  noteLpBreach(run.agentId, "cleared");
   if (!s.lpAcEnabled || !exitAllowed(run, now, holdMs) || state.market.tick <= position.tickLower || state.market.tick >= position.tickUpper) return;
   const feeState = await getState(deps, run, false, true);
   if (!lpMarketEligible(feeState) || !lpFreshHead(feeState.head, now) || feeState.fees === null) return;
@@ -256,7 +268,10 @@ async function prepare(deps: LpDeps, row: AgenticWallet, run: AgenticLpRun, stat
       const prior = run.breach;
       if (prior === null || !prior.ready || prior.side !== lpBreachSide(p, tick, mode)
         || (await deps.chain.headerByNumber(BigInt(prior.block)))?.hash !== prior.hash
-        || Number(state.head.timestamp) * 1_000 - prior.timeMs > 30_000) return null;
+        || Number(state.head.timestamp) * 1_000 - prior.timeMs > 30_000) {
+        noteLpBreach(run.agentId, "rotate-stale");
+        return null;
+      }
     }
     const liquidity = BigInt(p.liquidity);
     return persistPlan({ kind: "withdraw", liquidity, range: p, tokenId: BigInt(p.tokenId), deadline,
@@ -478,12 +493,14 @@ export async function runAgenticLpStep(deps: LpDeps, input: AgenticWallet, recon
     let state: LpState;
     try { state = await getState(deps, run, ending, readingFees); }
     catch {
+      noteLpBreach(run.agentId, "read-failed");
       run.breach = null;
       if (run.operation?.kind === "compound") { run.step = null; accumulateResidual(run); run.phase = "active"; }
       await save();
       return;
     }
     if (ending ? state.gasWei < LP_MIN_GAS_WEI : !lpFreshHead(state.head, now) || !lpMarketEligible(state)) {
+      if (!ending) noteLpBreach(run.agentId, lpFreshHead(state.head, now) ? "ineligible" : "stale-head");
       run.breach = null; await save(); return;
     }
     if (run.operation === null) { await observe(deps, row, run, state, now); await save(); return; }
