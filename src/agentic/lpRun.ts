@@ -26,7 +26,9 @@ export type AgenticLpRun = {
   fees: LpPair | null; claimedFees: LpPair; compounded: LpPair; residual: LpPair;
   feeResidual?: LpPair;
   lastAction: string | null; witnesses: LpWitness[]; transactions: LpTransaction[];
-  breach: Wire<LpBreachObservation> | null; lastObservation: { number: string; hash: Hex } | null; exits: number[]; nextWriteAt: number;
+  /** LP-SAMPLING-SPEC 2.7: `ready*` keep the original ready sample once a refresh has moved the breach to a newer head. */
+  breach: (Wire<LpBreachObservation> & { readyAtMs?: number; readyBlock?: string; readyHash?: Hex }) | null;
+  lastObservation: { number: string; hash: Hex } | null; exits: number[]; nextWriteAt: number;
   parked: "above" | "below" | null; hold: "reorg" | null;
   refusal?: string | null;
   feeCheckpoint?: { tokenId: string; block: string; hash: Hex } | null;

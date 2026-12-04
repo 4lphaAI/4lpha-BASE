@@ -324,6 +324,7 @@ async function runBaseGridStep(input: AgenticCycleInput, row: AgenticWallet, opt
 
 export async function runAgenticCycle(input: AgenticCycleInput,
   options: { dryRun?: boolean; reconciliationOnly?: boolean; cmcOnly?: boolean; gridShiftLatest?: true; onGridWake?: GridWake;
+    /** LP-SAMPLING-SPEC 2.7: the lane's reserve loop steps LP wallets, so the cycle leaves them to it (no fence contention). */ lpInReserve?: true;
     finalityCursors?: NonNullable<Parameters<typeof reconcileBankrFinality>[0]["cursors"]> } = {}): Promise<void> {
   const { store, instance } = input;
   // 17: the meme cycle row logs this cycle's start phase.
@@ -471,7 +472,7 @@ export async function runAgenticCycle(input: AgenticCycleInput,
           },
           onShiftProgress: (delayMs?: number) => options.onGridWake?.(pairingId, "armed", delayMs),
         }) });
-      if (!options.dryRun && !options.cmcOnly) await runBaseLpStep(input, row, options.reconciliationOnly === true);
+      if (!options.dryRun && !options.cmcOnly && options.lpInReserve !== true) await runBaseLpStep(input, row, options.reconciliationOnly === true);
       if (!options.reconciliationOnly && row.state === "ending") await resumeAgenticEnding(input, row);
       if (row.state === "ended") await revokeAgenticAgent(input, row);
     } catch { console.error("agentic_cycle_wallet_failed"); }
@@ -611,7 +612,7 @@ export function startAgenticLane(input: AgenticCycleInput, options: { dryRun: bo
       const start = Date.now();
       if (start >= nextCycleAt) {
         pending.clear();
-        try { await cycle(input, { dryRun: options.dryRun, ...(hostedGrid ? { gridShiftLatest: true } : {}),
+        try { await cycle(input, { dryRun: options.dryRun, ...(hostedGrid ? { gridShiftLatest: true } : {}), ...(fastLp ? { lpInReserve: true as const } : {}),
           ...(fastGrid ? { onGridWake } : {}), ...(finalityCursors === undefined ? {} : { finalityCursors }) });
           if (hostedLending && !input.lendingEnabled) fastLending = (await input.store.wallets()).some(row => isLendingRow(row) && (row.state === "bound" || row.state === "ending"));
         }

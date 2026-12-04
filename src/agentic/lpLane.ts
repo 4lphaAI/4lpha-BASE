@@ -37,6 +37,28 @@ export function noteLpBreach(agentId: string, reason: string, log: (line: string
   log(`lp_breach ${agentId} ${reason}`);
 }
 
+/**
+ * LP-SAMPLING-SPEC 2.7: a ready breach confirmed again at a newer common head, for the same NFT, range and side, moves to that
+ * head; the ready sample becomes `lastObservation`, which dispatch still proves canonical. The 30 s freshness rules then
+ * judge an observation read in this step, not one taken before the fee read and the write grant.
+ */
+export function refreshReadyBreach(run: AgenticLpRun, state: Pick<LpState, "head" | "market">, mode: "swapless" | "swapped"): void {
+  const breach = run.breach, position = run.position;
+  if (breach === null || !breach.ready || position === null || breach.tokenId !== position.tokenId
+    || breach.tickLower !== position.tickLower || breach.tickUpper !== position.tickUpper
+    || lpBreachSide(position, state.market.tick, mode) !== breach.side || state.head.number <= BigInt(breach.block)) return;
+  // Audit L01: only within LP_READY_REFRESH_MAX_MS of the ORIGINAL ready sample. A ready rotate held longer (a pause, a
+  // refusal wait, a witness wait) is not refreshed, so the 30 s rules drop it and a new hold must build.
+  const readyAtMs = breach.readyAtMs ?? breach.timeMs, readyBlock = breach.readyBlock ?? breach.block, readyHash = breach.readyHash ?? breach.hash;
+  const timeMs = Number(state.head.timestamp) * 1_000;
+  if (timeMs - readyAtMs > LP_READY_REFRESH_MAX_MS) return;
+  // Audit L02: lastObservation stays the original ready sample through every refresh, so dispatch proves it canonical.
+  run.lastObservation = { number: readyBlock, hash: readyHash };
+  run.breach = { ...breach, block: state.head.number.toString(), hash: state.head.hash, timeMs, readyAtMs, readyBlock, readyHash };
+}
+/** Audit L01: how long after the original ready sample a ready breach may still be confirmed at a newer head. */
+export const LP_READY_REFRESH_MAX_MS = 120_000;
+
 const exitAllowed = (run: AgenticLpRun, now: number, holdMs: number): boolean =>
   lpExitAllowed(run.exits, now, holdMs) && (run.openedAt == null || lpExitAllowed([run.openedAt], now, holdMs));
 
@@ -235,7 +257,9 @@ async function observe(deps: LpDeps, row: AgenticWallet, run: AgenticLpRun, stat
   const sample = lpObserveBreach(prior, { tickLower: position.tickLower, tickUpper: position.tickUpper, tokenId: BigInt(position.tokenId),
     block: state.head.number, hash: state.head.hash, timeMs: Number(state.head.timestamp) * 1_000, side }, holdMs);
   if (sample.block !== prior?.block) run.lastObservation = prior === null ? null : { number: prior.block.toString(), hash: prior.hash };
-  run.breach = { ...sample, block: sample.block.toString(), tokenId: sample.tokenId.toString() };
+  // A sample is always the hold's own observation: never carry a refresh's original-ready fields into it (audit L01).
+  const { readyAtMs: _readyAtMs, readyBlock: _readyBlock, readyHash: _readyHash, ...observed } = sample as typeof sample & { readyAtMs?: number; readyBlock?: string; readyHash?: string };
+  run.breach = { ...observed, block: sample.block.toString(), tokenId: sample.tokenId.toString() };
   if (side !== null) {
     const gap = prior !== null && prior.side === side && sample.block !== prior.block && sample.sinceMs === sample.timeMs ? sample.timeMs - prior.timeMs : null;
     if (sample.ready && exitAllowed(run, now, holdMs)) {
@@ -355,9 +379,18 @@ async function send(deps: LpDeps, row: AgenticWallet, fence: AgenticFence, run: 
   try {
     // Revalidate a prepared plan against new common state. A moving head alone is normal.
     if (!deps.canClaim() || await deps.store.renewFence(fence) === null) return;
+    // LP-SAMPLING-SPEC 2.8: the write grant expires after BANKR_WRITE_GRANT_EXPIRY_MS (5 s). A withdraw or collect reads the
+    // fee history (seconds to tens of seconds live) BEFORE the grant; after the grant only the ordinary state read runs, as
+    // for every other step, so the plan is still revalidated against state read after the grant. Fees only grow, so the
+    // amounts and checkpoint of the earlier read stand. Read after the grant, a withdraw's grant had always expired.
+    const feeRead = plan.kind === "collect" || plan.kind === "withdraw" ? await getState(deps, run, ending, true) : null;
+    // The dispatch write needs at least 105 s of fence lease: renew it after the slow read, then take the grant.
+    if (!deps.canClaim() || await deps.store.renewFence(fence) === null) return;
     const startedAt = performance.now(), grant = await deps.store.grantBankrWriteSlot();
     if (grant === null) return;
-    const state = await getState(deps, run, ending, plan.kind === "collect" || plan.kind === "withdraw");
+    const fresh = await getState(deps, run, ending, false);
+    const state: LpState = feeRead === null ? fresh
+      : { ...fresh, fees: feeRead.fees, ...(feeRead.feeHistoryCheckpoint === undefined ? {} : { feeHistoryCheckpoint: feeRead.feeHistoryCheckpoint }) };
     const latest = ending ? await deps.chain.header("latest") : state.head;
     const witness = await checkWitnesses(deps.chain, run, latest);
     const update = async (before: AgenticLpRun, sendGrant?: number, disposition?: "not-sent") => {
@@ -373,8 +406,12 @@ async function send(deps: LpDeps, row: AgenticWallet, fence: AgenticFence, run: 
     if (witness === "reorg") { run.hold = "reorg"; await update(previous); return; }
     if (witness === "wait" || ending && witness === "pending") return;
     const now = await deps.store.now();
+    if (run.operation?.kind === "rotate" && plan.kind === "withdraw") {
+      refreshReadyBreach(run, state, row.hireParams!.settings.lpArMode === "swapless" ? "swapless" : "swapped");
+    }
     const valid = await stillSendable(deps, row, run, state, now).catch(() => false);
     if (!valid) {
+      noteLpBreach(run.agentId, `send-refused ${plan.kind}`);
       run.step = null; await update(previous); return;
     }
     if (ending && plan.kind === "withdraw" && latest.timestamp >= BigInt(plan.deadline) - 5n) {
@@ -514,6 +551,7 @@ export async function runAgenticLpStep(deps: LpDeps, input: AgenticWallet, recon
     if (op.kind === "compound" && (state.market.tick <= op.range.tickLower || state.market.tick >= op.range.tickUpper)) {
       accumulateResidual(run); run.phase = "active"; await save(); return;
     }
+    if (op.kind === "rotate" && !op.withdrawn) refreshReadyBreach(run, state, row.hireParams!.settings.lpArMode === "swapless" ? "swapless" : "swapped");
     const id = randomUUID();
     let plan: LpPlan | null = null;
     try { plan = await prepare(deps, row, run, state, id); }
