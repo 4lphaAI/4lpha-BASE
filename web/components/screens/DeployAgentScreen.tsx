@@ -14,7 +14,7 @@ import { RangeExplainer } from "@/components/explainers/RangeExplainer";
 import { CompoundExplainer } from "@/components/explainers/CompoundExplainer";
 import { Button, Checkbox, Icon, Input, SegmentedToggle, Select } from "@/design-system";
 import { RESOURCES } from "@/lib/design-resources";
-import { TUTORIAL_LINKS, TUTORIAL_PLAYLIST } from "@/lib/tutorials";
+import { TRADFI_TUTORIALS, TUTORIAL_LINKS, TUTORIAL_PLAYLIST } from "@/lib/tutorials";
 import { LivePoolSection, UI_PRESET_TO_GEOMETRY } from "@/components/deploy/GridLiveDeploy";
 import { DEFAULT_RELAY_FEE_PER_SUBMIT_WEI, gridCapitalFloorBnb, gridCapitalFloorBnbAtFee } from "@/lib/grid/economics";
 import { HireGridDeploy } from "@/components/deploy/HireGridDeploy";
@@ -95,11 +95,17 @@ const KINDS = [
     simLabel: "Stress window", simNote: "Replays the collateral drawdown of the window against your triggers." },
 ];
 
+/* Operator 2026-12-04: the Base docs' own sections (https://docs.4lpha.tech/base#<section>); the Trading form links the
+   selected mode's section. */
 const GUIDE_LINKS = {
-  grid: "https://docs.4lpha.tech/#grid",
-  trading: "https://docs.4lpha.tech/#trading",
-  lp: "https://docs.4lpha.tech/#lp",
-  health: "https://docs.4lpha.tech/#lending",
+  grid: "https://docs.4lpha.tech/base#grid",
+  trading: "https://docs.4lpha.tech/base#ai",
+  lp: "https://docs.4lpha.tech/base#lp",
+  health: "https://docs.4lpha.tech/base#lending",
+};
+const TRADFI_GUIDES: Readonly<Record<string, string>> = {
+  ai: "https://docs.4lpha.tech/base#ai", sched: "https://docs.4lpha.tech/base#schedule",
+  dca: "https://docs.4lpha.tech/base#dca", smart: "https://docs.4lpha.tech/base#portfolio",
 };
 // Per-agent tutorial videos live in `lib/tutorials.ts` — the header links the
 // whole playlist from the same file, so the two can never drift apart.
@@ -2605,8 +2611,8 @@ function LegacyDeployAgentScreen({ kind, go }) {
           <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
             <span className="fl-eyebrow">{id === "trading" ? "Mode" : "Execution model"}</span>
             <span className="fl-deploy-form-links">
-              <a href={GUIDE_LINKS[id]} target="_blank" rel="noreferrer">Guides</a>
-              <a href={id === "trading" && preset === "tradfi" ? TUTORIAL_PLAYLIST : TUTORIAL_LINKS[id]} target="_blank" rel="noreferrer">Tutorial Videos</a>
+              <a href={id === "trading" && preset === "tradfi" ? TRADFI_GUIDES[String(values.tradfiMode ?? "ai")] ?? GUIDE_LINKS.trading : GUIDE_LINKS[id]} target="_blank" rel="noreferrer">Guides</a>
+              <a href={id === "trading" && preset === "tradfi" ? TRADFI_TUTORIALS[String(values.tradfiMode ?? "ai")] ?? TUTORIAL_PLAYLIST : TUTORIAL_LINKS[id]} target="_blank" rel="noreferrer">Tutorial Videos</a>
               <button type="button" onClick={() => { repayTouched.current = false; setRepaySuggestion(null); setPreset(DEFAULT_PRESET[id]); setValues(defaults(id, DEFAULT_PRESET[id])); setSim(null);
                 if (baseLending) acceptRepaySuggestion(suggestBaseLendingRepay(lendingPreview, defaults(id, DEFAULT_PRESET[id]).capital)); }}>
                 Reset parameters to defaults

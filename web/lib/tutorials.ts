@@ -13,14 +13,23 @@
 
 /* Replaced 2026-10-09 (operator) by the TradFi playlist; the deploy screen
    also links it while the trading agent's TradFi model is selected. */
+/* Replaced 2026-12-04 (operator) by the Base playlist. */
 export const TUTORIAL_PLAYLIST =
-  "https://youtube.com/playlist?list=PLH-7zPRs5w2M&si=5JF7RcJMQqXGqCtP";
+  "https://youtube.com/playlist?list=PLHyczjGSupBo&si=trQZpikCQzEWj11I";
 
 export const TUTORIAL_LINKS = {
-  grid: "https://youtu.be/I5uyElPdtfo?si=kzmUTp45ZGnL7WSi",
+  grid: "https://youtu.be/ks5QGkZJPMI?si=eZrPpGhDQS2l3Jsc",
   trading: "https://youtu.be/Y1jobkuKXH8?si=abHJClYnCnZ30rys",
   lp: "https://youtu.be/1uIeKGeg1no?si=WnNGoAryx3VNMxLR",
   health: "https://youtu.be/I7wxbKY0-ac?si=ddjQBC7IBw0qpfSC",
 } as const;
 
 export type TutorialKind = keyof typeof TUTORIAL_LINKS;
+
+/* The Base Trading modes' own videos, operator-supplied 2026-12-04, keyed by the Deploy form's `tradfiMode`. AI Trade has
+   none yet and links the playlist. */
+export const TRADFI_TUTORIALS: Readonly<Record<string, string>> = {
+  sched: "https://youtu.be/ahHDougFSRk?si=v2RrSXldWLQGzYJQ",
+  smart: "https://youtu.be/NFK5VT1KLGs?si=gdq-VpxL3pJ86u8t",
+  dca: "https://youtu.be/y4HEq500Tjs?si=NnmJrX-mB9YrNNI2",
+};
