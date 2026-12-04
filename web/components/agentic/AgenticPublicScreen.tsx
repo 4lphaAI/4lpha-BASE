@@ -17,7 +17,7 @@ import { PortfolioDetail, PortfolioSummary } from "@/components/trade/PortfolioD
 import { RunLogPanel } from "@/components/trade/TradeSimulationLog";
 import { isTradePortfolioBlock, tradeModelLabel, type TradePositionView, type TradeView } from "@/lib/trade";
 import { GRID_HOLD_TEXT, gridApprovalNote, gridStrandedLines, isAgenticGridDto, type GridPublicView } from "@/lib/agenticGrid";
-import { isAgenticLpDto, type LpPublicView } from "@/lib/agenticLp";
+import { isAgenticLpDto, lpHireSettings, type LpPublicView } from "@/lib/agenticLp";
 import { LpPublicBody } from "./LpPublicBody";
 import { GridPublicBody } from "./GridPublicBody";
 import { BASE_GRID_POOLS } from "@/lib/agenticGrid";
@@ -332,6 +332,7 @@ export function AgenticPublicScreen({ wallet, go, baseAi = false, owner }: { wal
   const showGridHold = !!gridView?.holdCode && (gridView.holdCode !== "grid-waiting" || gridView.phase === "arming");
   const hasLp = agent !== null && Object.hasOwn(agent, "lp");
   const lpView = hasLp && isAgenticLpDto(agent.lp) ? agent.lp : null;
+  const lpHire = hasLp ? lpHireSettings(agent.hireTemplate) : null;
   const hasLending = agent !== null && (Object.hasOwn(agent, "lending") || agent.settings.tradeMode === "lending");
   const lending = hasLending && isLendingPublicView(agent.lending, wallet) ? agent.lending : null;
   const onGrid = React.useRef(owner?.onGrid);
@@ -454,7 +455,7 @@ export function AgenticPublicScreen({ wallet, go, baseAi = false, owner }: { wal
     {agent === null ? null : awaitingFirstDetail ? <AgentDetailSkeleton /> : agent.meme !== undefined ? (isAgenticMemeDto(agent.meme) ? <MemePaper meme={agent.meme} capital={capital} model={String(agent.settings.primaryModel ?? "-")} maxOpen={agent.summary.maxOpenPositions} runs={agent.runs ?? []} symbols={symbols} icons={icons} refresh={refresh} />
       : <p role="alert">Paper data unavailable.</p>) : hasGrid ? (gridView === null ? <p role="alert">Grid data unavailable.</p>
       : <GridPublicBody grid={gridView} wallet={wallet} capitalLane={capital} hireStartedAtMs={Number.isSafeInteger(agent.hireStartedAtMs) ? agent.hireStartedAtMs : null} refresh={() => void load()} loadedAt={loadedAt} />)
-      : hasLp ? (lpView === null ? <p role="alert">LP position data unavailable.</p> : <LpPublicBody lp={lpView} capital={capital} refresh={() => void load()} />)
+      : hasLp ? (lpView === null ? <p role="alert">LP position data unavailable.</p> : <LpPublicBody lp={lpView} capital={capital} hire={lpHire} refresh={() => void load()} />)
       : hasLending ? (lending === null ? <p role="alert">Health Guard data unavailable.</p> : <LendingPublicBody lending={lending} refresh={() => void load()} />)
       : hasDca ? (dcaView === null ? <p role="alert">Auto DCA data unavailable.</p>
       : <>

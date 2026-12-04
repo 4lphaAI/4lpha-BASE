@@ -96,6 +96,26 @@ export function agenticLpSettings(input: {
   };
 }
 
+/** The hire's own LP settings from the public `hireTemplate` (read, never cast): the opening range BSC shows before the NFT exists. */
+export type LpHireSettings = { tickLower: number; tickUpper: number; arMode: "both-ways" | "swapless"; acEnabled: boolean; holdMinutes: number | null };
+export function lpHireSettings(template: unknown): LpHireSettings | null {
+  if (!record(template) || !record(template.settings)) return null;
+  const { lpLowerTick, lpUpperTick, lpArMode, lpAcEnabled, lpHoldMinutes } = template.settings;
+  if (!integer(lpLowerTick) || !integer(lpUpperTick) || lpLowerTick >= lpUpperTick || lpLowerTick < MIN_TICK || lpUpperTick > MAX_TICK ||
+    lpLowerTick % LP_SPACING !== 0 || lpUpperTick % LP_SPACING !== 0) return null;
+  return { tickLower: lpLowerTick, tickUpper: lpUpperTick, arMode: lpArMode === "swapless" ? "swapless" : "both-ways",
+    acEnabled: lpAcEnabled !== false, holdMinutes: integer(lpHoldMinutes) && lpHoldMinutes >= 0 ? lpHoldMinutes : null };
+}
+
+/** A position's two legs at the pool price (USDC 6, stock 8), from its liquidity and ticks: display only, never a decision input. */
+export function lpPositionAmounts(liquidity: string, tickLower: number, tickUpper: number, sqrtPriceX96: string): { usdc: number; stock: number } | null {
+  const l = Number(liquidity), sp = Number(sqrtPriceX96) / Q96;
+  const sa = Math.sqrt(1.0001 ** tickLower), sb = Math.sqrt(1.0001 ** tickUpper);
+  if (!Number.isFinite(l) || !Number.isFinite(sp) || sp <= 0) return null;
+  const [raw0, raw1] = sp <= sa ? [l * (sb - sa) / (sa * sb), 0] : sp >= sb ? [0, l * (sb - sa)] : [l * (sb - sp) / (sp * sb), l * (sp - sa)];
+  return { usdc: raw0 / 1e6, stock: raw1 / 1e8 };
+}
+
 export type LpAmounts = { amount0: string; amount1: string };
 export type LpPublicView = {
   pool: string; stock: string; phase: string;

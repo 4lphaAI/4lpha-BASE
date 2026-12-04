@@ -1,186 +1,214 @@
 "use client";
-/* The Base LP agent page body, laid out as the BSC LP agent page (`components/agent/LpAgentDetail.tsx` on BSC): one row of tiles,
-   the Overview and Run log tabs, a position table whose Range button opens the pool's liquidity chart under the row, and a
-   bounded run log. Copied, not imported, and fed by the public `lp` block (`lib/agenticLp.ts`) instead of the BSC owner view.
-   What Base forces (operator 2026-12-04, "port from BSC, as long as the data reads right"):
-   - every amount is a raw chain unit of the block (USDC 6, stock 8), shown as its two legs, a hyphen or "Unavailable" when absent;
-   - BSC's Value, Fee APR, Farm APR, PnL and Dust have no source in the block, so they are not shown; the block's own facts
-     (residual assets, assets in the wallet between steps, fees collected, compounded) are shown instead;
-   - in range or out of range and the pool price come from the public pool read the Deploy form uses (`useBaseLpMarket`),
-     the chart from the `base-lp` liquidity read; both show nothing rather than a stale value;
+/* The Base LP agent page body: the BSC LP agent page (`components/agent/LpAgentDetail.tsx` on BSC) ported 1:1, its tiles, its
+   Overview and Run log tabs, its Positions panel with the row's In range badge, the Range button and the liquidity chart under the
+   row, and its run log. Copied, not imported, and fed by the public `lp` block and the hire's own settings instead of the BSC
+   owner view. What Base forces (operator 2026-12-04, "port 1:1 from BSC, as long as the data reads right"):
+   - amounts are raw chain units of the block (USDC 6, stock 8); a position's value and legs are computed from its liquidity at
+     the pool price (`lpPositionAmounts`), display only; a figure with no source is a hyphen, never invented;
+   - before the NFT exists the row shows the hire's opening range as BSC's "Opening reference" (from `hireTemplate`);
+   - Fee APR, Farm APR and PnL have no source on Base (positions are never staked), so they read "-"; BSC's Dust tile shows the
+     block's residual assets; the block's other facts sit under the row;
+   - in range and the pool price come from the public pool read the Deploy form uses, the chart from the `base-lp` liquidity read;
    - no owner action on this read-only page (BSC Withdraw is a passkey action); NFT and transaction links go to basescan. */
 import * as React from "react";
 import { formatUnits } from "viem";
-import { ActivityRow, Button, Icon, MetricTile, SegmentedToggle, StatusBadge } from "@/design-system";
+import { Button, Icon, MetricTile, SegmentedToggle, StatusBadge } from "@/design-system";
 import { PairIcons } from "@/components/TokenIcon";
 import { LiquidityChart } from "@/components/lp/LiquidityChart";
 import { useBaseLpMarket } from "@/components/deploy/useBaseLpMarket";
 import { BASE_GRID_NFPM, BASE_GRID_STOCKS, gridLaneUsdcText, gridStockText } from "@/lib/agenticGrid";
 import { BASE_USDC_ICON, baseStockIcon } from "@/lib/baseStockIcons";
-import { LP_ORIENTATION, LP_SPACING, lpPriceText, lpSpotPrice, lpStatusNote, type LpAmounts, type LpPublicView } from "@/lib/agenticLp";
+import { LP_ORIENTATION, LP_SPACING, lpPositionAmounts, lpPriceText, lpSpotPrice, lpStatusNote,
+  type LpAmounts, type LpHireSettings, type LpPublicView } from "@/lib/agenticLp";
 import { formatPrice } from "@/lib/lp/range";
 
-const mono: React.CSSProperties = { font: "var(--weight-regular) var(--text-xs)/1.3 var(--font-mono)", color: "var(--text-subtle)" };
-const strong: React.CSSProperties = { font: "var(--weight-medium) var(--text-sm)/1.3 var(--font-mono)", color: "var(--ink-1)" };
-const panelTitle: React.CSSProperties = { font: "var(--weight-medium) var(--text-sm)/1 var(--font-sans)", color: "var(--ink-1)" };
-const COLUMNS = "minmax(240px,1.6fr) minmax(170px,1.2fr) minmax(130px,1fr) minmax(170px,1.2fr) 110px 90px";
-type Tab = "Overview" | "Run log";
-
-const usdc = (raw: string) => `${formatUnits(BigInt(raw), 6)} USDC`;
+const DUST_EXPLAINER = "Assets the last mint could not add to the position. They stay in the Bankr Wallet and are added back on the next rebalance or compound.";
 const words = (code: string) => code.replaceAll("-", " ");
-const short = (value: string) => value.length <= 14 ? value : `${value.slice(0, 6)}...${value.slice(-4)}`;
+const usdc = (raw: string) => `${formatUnits(BigInt(raw), 6)} USDC`;
+const num = (value: number, digits: number) => value.toLocaleString("en-US", { maximumFractionDigits: digits });
 
 function legs(value: LpAmounts | null, symbol: string): string {
   return value === null ? "Unavailable" : `${usdc(value.amount0)} · ${gridStockText(value.amount1, symbol)}`;
 }
 
-function Panel({ children, testId }: { readonly children: React.ReactNode; readonly testId?: string }) {
-  return <section data-testid={testId} style={{ border: "1px solid var(--border-card)", borderRadius: "var(--radius-md)", background: "var(--surface-card)", overflow: "hidden" }}>
+/** BSC `InfoHint`: an info button with a hover or tap tooltip. */
+function InfoHint({ text }: { text: string }) {
+  const [open, setOpen] = React.useState(false);
+  return <span style={{ position: "relative", display: "inline-flex" }} onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
+    <button type="button" aria-label={text} title={text} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onClick={() => setOpen((value) => !value)}
+      style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 18, height: 18, padding: 0, borderRadius: 999,
+        border: "1px solid var(--line-1)", background: "transparent", color: "var(--text-subtle)", cursor: "help" }}><Icon name="info" size={11} /></button>
+    {open ? <span role="tooltip" style={{ position: "absolute", top: "calc(100% + 8px)", left: 0, zIndex: 30, width: 260, padding: "10px 12px",
+      borderRadius: "var(--radius-sm)", border: "1px solid var(--border-card)", background: "var(--surface-card)", boxShadow: "0 8px 24px rgb(0 0 0 / 0.45)",
+      font: "var(--weight-regular) var(--text-xs)/1.5 var(--font-sans)", color: "var(--ink-1)", textTransform: "none", letterSpacing: "normal",
+      whiteSpace: "normal", textAlign: "left" }}>{text}</span> : null}
+  </span>;
+}
+
+function Panel({ children }: { children: React.ReactNode }) {
+  return <section style={{ border: "1px solid var(--border-card)", borderRadius: "var(--radius-md)", background: "var(--surface-card)", overflow: "auto" }}>
     {children}
   </section>;
 }
 
-/** A tile holding the block's two legs: USDC as the value, the stock as the note. */
-function LegsTile({ label, value, symbol, emptyNote }: { readonly label: string; readonly value: LpAmounts | null; readonly symbol: string; readonly emptyNote?: string }) {
-  return <MetricTile label={label} value={value === null ? "Unavailable" : usdc(value.amount0)}
-    note={value === null ? emptyNote : `+ ${gridStockText(value.amount1, symbol)}`} style={{ height: "100%" }} />;
-}
+const COLUMNS = "minmax(240px,1.5fr) 0.8fr minmax(210px,1.5fr) 0.7fr 0.7fr 0.8fr 100px 130px";
+const txLink = (tx: string | null | undefined) => tx ? <a href={`https://basescan.org/tx/${tx}`} target="_blank" rel="noreferrer" title="Latest recorded transaction"
+  className="fl-btn fl-btn--ghost fl-btn--sm" style={{ gap: 5, textDecoration: "none" }}>Tx <Icon name="external" size={12} /></a> : null;
 
-export function LpPublicBody({ lp, capital, refresh }: { lp: LpPublicView; capital: string | null; refresh(): void }) {
+export function LpPublicBody({ lp, capital, hire = null, refresh }: { lp: LpPublicView; capital: string | null; hire?: LpHireSettings | null; refresh(): void }) {
   const { position, phase, lastAction, transactions, pending, pendingWitnesses } = lp;
-  const [tab, setTab] = React.useState<Tab>("Overview");
-  const [chartOpen, setChartOpen] = React.useState(false);
+  const [tab, setTab] = React.useState("Overview");
+  const [expanded, setExpanded] = React.useState(true);
   const stock = lp.stock.toLowerCase();
   const symbol = BASE_GRID_STOCKS.find((item) => item.address === stock)?.symbol ?? "Stock";
-  const pair = `${symbol} / USDC`;
   const statusNote = lpStatusNote(lp);
   const { market } = useBaseLpMarket(stock);
-  const inRange = position === null || market === null ? null : market.tick >= position.tickLower && market.tick < position.tickUpper;
-  const badge = position === null
-    ? { status: "paused", label: words(phase) }
-    : inRange === null ? { status: "paused", label: "Reading range" }
-      : inRange ? { status: "live", label: "In range" } : { status: "warning", label: "Out of range" };
-  const poolPrice = market === null ? null : formatPrice(lpSpotPrice(market));
+  // BSC: the live range once the NFT exists, the opening reference before it.
+  const range = position !== null ? { tickLower: position.tickLower, tickUpper: position.tickUpper, live: true }
+    : hire !== null ? { tickLower: hire.tickLower, tickUpper: hire.tickUpper, live: false } : null;
+  const inside = range === null || market === null ? null : market.tick >= range.tickLower && market.tick < range.tickUpper;
+  const price = market === null ? null : lpSpotPrice(market);
+  const amounts = position === null || market === null ? null : lpPositionAmounts(position.liquidity, position.tickLower, position.tickUpper, market.sqrtPriceX96);
+  const value = amounts === null || price === null ? null : amounts.usdc + amounts.stock * price;
+  const split = amounts === null || price === null || value === null || value <= 0 ? null : Math.round((amounts.usdc / value) * 1000) / 10;
+  const feesValue = price === null ? null : Number(formatUnits(BigInt(lp.claimedFees.amount0), 6)) + Number(formatUnits(BigInt(lp.claimedFees.amount1), 8)) * price;
   const geometry = market === null ? null : {
     spacing: LP_SPACING, currentTick: market.tick, currentTickAsOfMs: market.blockTimestampMs,
     orientation: { ...LP_ORIENTATION, symbol0: "USDC", symbol1: symbol }, display: { invert: false },
   };
-  // Newest first. The block counts the transactions still awaiting finality but does not say which, so no row is labelled.
-  const log = [...transactions].reverse();
+  const above = range !== null && market !== null && market.tick < range.tickLower; // USDC is token0: a lower tick is a higher price.
+  const through = range === null || market === null ? null
+    : Math.round(100 * (1 - (market.tick - range.tickLower) / (range.tickUpper - range.tickLower)));
+  const latestTx = transactions.at(-1)?.hash ?? null;
 
-  return <div data-testid="lp-public-body" style={{ display: "grid", gap: 0 }}>
-    {/* The BSC LP tiles: one row of equal columns. */}
-    <div className="fl-metrics-grid" data-testid="lp-tiles" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(175px,1fr))", gap: 16, marginBottom: 20, alignItems: "stretch" }}>
-      <MetricTile label="Total Delegated" value={gridLaneUsdcText(capital)} style={{ height: "100%" }} />
-      <LegsTile label="Unclaimed fees (estimate)" value={lp.fees} symbol={symbol} emptyNote={position === null ? "Read once the position is open" : undefined} />
-      <LegsTile label="Fees collected" value={lp.claimedFees} symbol={symbol} />
-      <LegsTile label="Compounded" value={lp.compounded} symbol={symbol} />
-      <MetricTile label="Pool price" value={poolPrice === null ? "-" : `${poolPrice} USDC`} note={`Per 1 ${symbol}`} style={{ height: "100%" }} />
+  return <div data-testid="lp-public-body">
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(175px,1fr))", gap: 12, marginBottom: 24 }}>
+      <MetricTile label="Delegated" value={gridLaneUsdcText(capital)} />
+      <MetricTile label="Execution model" value="Custom"
+        note={hire === null ? undefined : `${hire.arMode === "swapless" ? "Wait for re-entry" : "Both ways"} · Auto-compound ${hire.acEnabled ? "on" : "off"}`} />
+      <MetricTile label="PnL since hire" value="-" title="Not tracked on Base" note="Not tracked" />
+      <MetricTile label="Fees earned" value={feesValue === null ? "-" : `${num(feesValue, 4)} USDC`} note={legs(lp.claimedFees, symbol)}
+        title="Fees collected, valued at the pool price" />
+      <MetricTile label={<span style={{ display: "flex", alignItems: "center", gap: 6 }}>Dust <InfoHint text={DUST_EXPLAINER} /></span>}
+        value={<span style={{ font: "var(--weight-medium) var(--text-lg)/1.3 var(--font-mono)", overflowWrap: "anywhere" }}>{legs(lp.residual, symbol)}</span>} />
     </div>
 
-    <div style={{ display: "flex", gap: 12, alignItems: "center", marginBottom: 16 }}>
-      <SegmentedToggle value={tab} onChange={(value: string) => setTab(value === "Run log" ? "Run log" : "Overview")} options={["Overview", "Run log"]} />
+    <div style={{ marginBottom: 16 }}>
+      <SegmentedToggle options={["Overview", "Run log"]} value={tab} onChange={setTab} />
     </div>
 
     {statusNote === null ? null : <p className="fl-trade-message" role="status" data-testid="lp-status-note" style={{ marginBottom: 16 }}>{statusNote}</p>}
 
-    {tab === "Overview" ? <div style={{ display: "grid", gap: 16 }}>
-      <Panel>
-        <header style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", borderBottom: "1px solid var(--line-1)", flexWrap: "wrap" }}>
-          <span style={panelTitle}>Positions</span>
-          {pending == null ? null : <span data-testid="lp-pending" style={mono}>
-            CURRENT STEP <span style={{ color: "var(--ink-1)" }}>{words(pending.kind)} · {pending.status}</span>
-            {pending.hash === null ? null : <> · <a href={`https://basescan.org/tx/${pending.hash}`} target="_blank" rel="noopener noreferrer">View transaction</a></>}
-          </span>}
-          {pendingWitnesses === undefined || pendingWitnesses === 0 ? null
-            : <span data-testid="lp-provisional" style={{ ...mono, color: "var(--warn)" }}>{pendingWitnesses} verified on Base · Awaiting finality</span>}
-          <Button variant="ghost" size="sm" style={{ marginLeft: "auto" }} icon={<Icon name="refresh" size={14} />} onClick={refresh}>Refresh</Button>
-        </header>
-        <div style={{ overflowX: "auto" }}>
-          <div role="table" style={{ minWidth: 960 }}>
-            <div role="row" className="fl-row__head" style={{ gridTemplateColumns: COLUMNS }}>
-              {["Position", "Price range", "Liquidity", "Unclaimed fees", "Range", "Tx"].map((h) => <span role="columnheader" key={h}
-                style={{ textAlign: h === "Range" ? "center" : h === "Tx" ? "right" : "left" }}>{h}</span>)}
-            </div>
-            <div role="row" className="fl-row" data-testid="lp-position-row" style={{ gridTemplateColumns: COLUMNS, alignItems: "center", cursor: "default" }}>
-              <span role="cell" style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <PairIcons size={22} token0={{ src: baseStockIcon(stock), symbol }} token1={{ src: BASE_USDC_ICON, symbol: "USDC" }} />
-                <span style={{ display: "grid", gap: 5 }}>
-                  <span style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <strong style={{ font: "var(--weight-medium) var(--text-sm)/1 var(--font-sans)", color: "var(--ink-1)" }}>{pair}</strong>
-                    <StatusBadge pill status={badge.status} label={badge.label} />
-                  </span>
-                  <span style={mono}>
-                    {position === null ? "No open position" : <a href={`https://basescan.org/nft/${BASE_GRID_NFPM}/${position.tokenId}`} target="_blank" rel="noopener noreferrer">#{position.tokenId}</a>}
-                    {" · Concentrated"}
-                  </span>
-                </span>
-              </span>
-              <span role="cell" style={{ display: "grid", gap: 4 }}>
-                <span style={strong}>{position === null ? "-" : `${lpPriceText(position.tickUpper)} - ${lpPriceText(position.tickLower)}`}</span>
-                <span style={mono}>{position === null ? "" : `USDC per ${symbol}`}</span>
-              </span>
-              <span role="cell" style={{ ...strong, overflowWrap: "anywhere" }}>{position?.liquidity ?? "-"}</span>
-              <span role="cell" style={{ ...strong, overflowWrap: "anywhere" }}>{lp.fees === null ? "-" : legs(lp.fees, symbol)}</span>
-              <span role="cell" style={{ display: "flex", justifyContent: "center" }}>
-                <Button variant="ghost" size="sm" className="fl-lp-range-toggle" disabled={position === null}
-                  title={chartOpen ? "Hide liquidity chart" : "View liquidity chart"} aria-label="Range" aria-expanded={chartOpen} aria-pressed={chartOpen}
-                  onClick={() => setChartOpen(!chartOpen)}>
-                  <Icon name="lp-rebalance" size={24} />
-                  <span>{chartOpen ? "Hide chart" : "View chart"}</span>
-                </Button>
-              </span>
-              <span role="cell" style={{ display: "flex", justifyContent: "flex-end" }}>
-                {(() => {
-                  const tx = transactions.at(-1)?.hash;
-                  return tx === undefined ? <span style={mono}>-</span>
-                    : <a href={`https://basescan.org/tx/${tx}`} target="_blank" rel="noopener noreferrer" title="Latest recorded transaction"><Button variant="ghost" size="sm" iconRight={<Icon name="external" size={13} />}>Tx</Button></a>;
-                })()}
-              </span>
-            </div>
-            {chartOpen && position !== null ? <div data-testid="lp-chart" style={{ padding: 16, borderTop: "1px solid var(--line-1)" }}>
-              <div style={{ marginBottom: 12, ...panelTitle }}>Current range</div>
-              <LiquidityChart source="base-lp" showSnapshot={false} poolAddress={lp.pool.toLowerCase()} geometry={geometry}
-                range={{ mode: "live", tickLower: position.tickLower, tickUpper: position.tickUpper }} legend={{ range: "position range" }} />
-              <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 12, marginTop: 12, ...mono }}>
-                <span>MIN {lpPriceText(position.tickUpper)} · MAX {lpPriceText(position.tickLower)} USDC/{symbol}</span>
-                <span>{inRange === null ? "RANGE NOT READ" : inRange ? "IN RANGE · EARNING FEES" : "OUT OF RANGE · NOT EARNING FEES"}</span>
-              </div>
-            </div> : null}
+    {tab === "Run log" ? <Panel>
+      <div data-testid="lp-run-log" style={{ padding: 16, maxHeight: 520, overflowY: "auto" }}>
+        {pending == null ? null : <div style={{ padding: "12px 0", borderBottom: "1px solid var(--line-1)" }}>
+          <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+            <strong>{words(pending.kind)}</strong><small>· {pending.status}</small>
           </div>
-        </div>
-      </Panel>
+          <div>Current step{pendingWitnesses === undefined || pendingWitnesses === 0 ? "" : ` · ${pendingWitnesses} verified on Base · Awaiting finality`}</div>
+          {txLink(pending.hash)}
+        </div>}
+        {[...transactions].reverse().map(({ kind, hash }, index) => <div key={`${hash}-${index}`} style={{ padding: "12px 0", borderBottom: "1px solid var(--line-1)" }}>
+          <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}><strong>{words(kind)}</strong></div>
+          <div>Recorded on Base</div>
+          <a href={`https://basescan.org/tx/${hash}`} target="_blank" rel="noreferrer" className="fl-btn fl-btn--ghost fl-btn--sm" style={{ gap: 5, textDecoration: "none" }}>Tx <Icon name="external" size={12} /></a>
+        </div>)}
+        {pending == null && transactions.length === 0 ? <div title="no recorded activity">-</div> : null}
+      </div>
+    </Panel> : <Panel>
+      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, padding: 16, borderBottom: "1px solid var(--line-1)", flexWrap: "wrap" }}>
+        <span>Positions</span>
+        {pending == null ? null : <span data-testid="lp-pending" style={{ font: "var(--type-mono-xs)", color: "var(--text-subtle)" }}>
+          CURRENT STEP {words(pending.kind)} · {pending.status}
+          {pending.hash === null ? null : <> · <a href={`https://basescan.org/tx/${pending.hash}`} target="_blank" rel="noopener noreferrer">View transaction</a></>}
+          {pendingWitnesses === undefined || pendingWitnesses === 0 ? null : <span data-testid="lp-provisional" style={{ color: "var(--warn)" }}> · {pendingWitnesses} verified on Base · Awaiting finality</span>}
+        </span>}
+        <Button size="sm" variant="ghost" onClick={refresh}>Refresh</Button>
+      </header>
 
-      <Panel testId="lp-assets">
-        <header style={{ padding: "12px 16px", borderBottom: "1px solid var(--line-1)" }}><span style={panelTitle}>Assets</span></header>
-        <dl style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,220px),1fr))", gap: 0, margin: 0 }}>
-          {([
-            ["Status", words(phase)],
-            ["Last action", lastAction === null ? "-" : words(lastAction)],
-            ["Residual assets", legs(lp.residual, symbol)],
-            ...(lp.feeResidual === undefined ? [] : [["Fees included in residual assets", legs(lp.feeResidual, symbol)] as const]),
-            ["Sequence assets in wallet", legs(lp.inWallet, symbol)],
-          ] as const).map(([label, value]) => <div key={label} style={{ display: "grid", gap: 8, padding: "14px 16px", borderRight: "1px solid var(--line-1)", borderBottom: "1px solid var(--line-1)" }}>
-            <dt style={{ ...mono, textTransform: "uppercase", letterSpacing: "0.06em" }}>{label}</dt>
-            <dd style={{ ...strong, margin: 0, overflowWrap: "anywhere" }}>{value}</dd>
-          </div>)}
-        </dl>
-        {lp.feeAttributionIncomplete === true ? <p style={{ ...mono, padding: "12px 16px", margin: 0 }}>Some withdrawn assets could not be verified as fees. The fee totals include verified amounts only.</p> : null}
-      </Panel>
-    </div> : (
-      // BSC's LP run log, over the block's recorded transactions instead of LP sequences.
-      <section style={{ border: "1px solid var(--border-card)", borderRadius: "var(--radius-md)", background: "var(--surface-card)", padding: "8px 20px 16px" }}>
-        <div style={{ display: "flex", gap: 16, flexWrap: "wrap", padding: "8px 0 12px", ...mono }}>
-          <span>LAST ACTION <span style={{ color: "var(--ink-1)" }}>{lastAction === null ? "-" : words(lastAction)}</span></span>
-          <span>{transactions.length} TRANSACTIONS RECORDED</span>
-          {pendingWitnesses === undefined || pendingWitnesses === 0 ? null : <span style={{ color: "var(--warn)" }}>{pendingWitnesses} AWAITING FINALITY</span>}
+      <div role="table" style={{ minWidth: 1020 }}>
+        <div role="row" className="fl-row__head" style={{ gridTemplateColumns: COLUMNS }}>
+          {["Position", "Value", "Liquidity", "Fee APR", "Farm APR", "Fees earned", "Range", "Actions"].map((h) => <span role="columnheader" key={h}
+            style={{ textAlign: h === "Range" ? "center" : h === "Actions" ? "right" : "left" }}>{h}</span>)}
         </div>
-        <div data-testid="lp-run-log" style={{ maxHeight: 520, overflowY: "auto" }}>
-          {log.map((row, index) => <ActivityRow key={`${row.hash}-${index}`} timeline title={words(row.kind)}
-            detail="Recorded on Base" txHash={short(row.hash)} href={`https://basescan.org/tx/${row.hash}`} />)}
-          {log.length === 0 ? <p style={{ ...mono, margin: 0 }}>No transactions recorded yet.</p> : null}
+        <div role="rowgroup">
+          <div role="row" className="fl-row" data-testid="lp-position-row" style={{ gridTemplateColumns: COLUMNS, alignItems: "center" }}>
+            <div role="cell">
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <PairIcons token0={{ src: baseStockIcon(stock), symbol }} token1={{ src: BASE_USDC_ICON, symbol: "USDC" }} />
+                <strong>{symbol}/USDC</strong>
+                <StatusBadge pill status={inside === true ? "live" : inside === false ? "warning" : "paused"}
+                  label={inside === true ? "In range" : inside === false ? "Out of range" : range === null ? words(phase) : "Loading…"} />
+              </div>
+              <small style={{ color: "var(--text-subtle)" }}>
+                {position === null ? words(phase) : <a className="fl-lp-nft-link" href={`https://basescan.org/nft/${BASE_GRID_NFPM}/${position.tokenId}`} target="_blank" rel="noreferrer">#{position.tokenId}</a>}
+                {" · Aerodrome Slipstream"}
+              </small>
+            </div>
+            <div role="cell" title={value === null ? "Value is read once the position is open" : "Liquidity valued at the pool price"}>
+              {value === null ? "-" : `${num(value, 2)} USDC`}
+            </div>
+            <div role="cell">
+              {amounts === null ? <div title={position === null ? "waiting for the agent to record this position's NFT" : "pool price unavailable"}>-</div> : <>
+                <div>{num(amounts.usdc, 3)} USDC / {num(amounts.stock, 6)} {symbol}</div>
+                <small style={{ color: "var(--text-subtle)", display: "block", maxWidth: 230 }}>{split === null ? "split unavailable" : `${split}% / ${(100 - split).toFixed(1)}%`}</small>
+              </>}
+            </div>
+            <div role="cell" title="Not tracked on Base">-</div>
+            <div role="cell" title="Positions are never staked">-</div>
+            <div role="cell" title="Unclaimed fees (estimate)">{lp.fees === null ? "-" : legs(lp.fees, symbol)}</div>
+            <div role="cell" style={{ display: "flex", justifyContent: "center", alignItems: "center" }}>
+              <Button variant="ghost" size="sm" className="fl-lp-range-toggle" disabled={range === null}
+                title={expanded ? "Hide liquidity chart" : "View liquidity chart"} aria-expanded={expanded} aria-label="Range" aria-pressed={expanded}
+                onClick={() => setExpanded(!expanded)}>
+                <Icon name="lp-rebalance" size={24} />
+                <span>{expanded ? "Hide chart" : "View chart"}</span>
+              </Button>
+            </div>
+            <div role="cell" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 4 }}>
+              {txLink(latestTx) ?? "-"}
+            </div>
+          </div>
+
+          {expanded && range !== null ? <div data-testid="lp-chart" style={{ padding: 16, borderTop: "1px solid var(--line-1)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 12 }}>
+              <span>{range.live ? "Current range" : "Opening reference"}</span>
+            </div>
+            <LiquidityChart source="base-lp" showSnapshot={false} poolAddress={lp.pool.toLowerCase()} geometry={geometry}
+              range={{ mode: range.live ? "live" : "reference", tickLower: range.tickLower, tickUpper: range.tickUpper }}
+              legend={{ range: range.live ? "position range" : "opening reference" }} />
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 12, flexWrap: "wrap" }}>
+              <span>MIN {lpPriceText(range.tickUpper)} · MAX {lpPriceText(range.tickLower)} USDC/{symbol}</span>
+              <span>{hire === null ? "- rotation settings unavailable" : hire.arMode === "swapless" ? "Wait for re-entry" : "Both ways"}</span>
+              <span>Compounded {legs(lp.compounded, symbol)}</span>
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 16, marginTop: 12, font: "var(--type-mono-xs)" }}>
+              {inside === null ? <span>RANGE NOT READ</span> : inside ? <span>{through}% THROUGH BAND</span> : <>
+                <span>OUT OF RANGE · {above ? "ABOVE BAND" : "BELOW BAND"}</span>
+                {hire === null ? null : <span>{hire.arMode === "swapless" ? "AUTO-REBALANCE ON · WAIT FOR RE-ENTRY" : "AUTO-REBALANCE ON"}{hire.holdMinutes === null ? "" : ` · cooldown ${hire.holdMinutes}m`}</span>}
+                <span>NOT EARNING FEES</span>
+              </>}
+              {price === null ? null : <span>POOL {formatPrice(price)} USDC</span>}
+            </div>
+          </div> : null}
         </div>
-      </section>
-    )}
+      </div>
+
+      <dl data-testid="lp-facts" style={{ display: "flex", flexWrap: "wrap", gap: "8px 24px", margin: 0, padding: 16, borderTop: "1px solid var(--line-1)", font: "var(--type-mono-xs)" }}>
+        {([
+          ["Status", words(phase)],
+          ["Last action", lastAction === null ? "-" : words(lastAction)],
+          ["Residual assets", legs(lp.residual, symbol)],
+          ...(lp.feeResidual === undefined ? [] : [["Fees included in residual assets", legs(lp.feeResidual, symbol)] as const]),
+          ["Sequence assets in wallet", legs(lp.inWallet, symbol)],
+          ["Unclaimed fees (estimate)", legs(lp.fees, symbol)],
+          ["Compounded", legs(lp.compounded, symbol)],
+        ] as const).map(([label, text]) => <div key={label} style={{ display: "flex", gap: 6 }}>
+          <dt style={{ color: "var(--text-subtle)" }}>{label}</dt>
+          <dd style={{ margin: 0, color: "var(--ink-1)" }}>{text}</dd>
+        </div>)}
+      </dl>
+      {lp.feeAttributionIncomplete === true ? <p style={{ color: "var(--text-subtle)", padding: "0 16px 16px", margin: 0 }}>Some withdrawn assets could not be verified as fees. The fee totals include verified amounts only.</p> : null}
+    </Panel>}
   </div>;
 }
