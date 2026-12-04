@@ -25,6 +25,7 @@ import { useGridCandles } from "./useGridCandles";
 import { LendingPublicBody } from "./LendingPublicBody";
 import { isLendingPublicView, type LendingPublicView } from "@/lib/agenticLending";
 import { hireCopyFromTemplate, saveHireCopy } from "@/lib/hireCopy";
+import { requestRunningTab } from "@/components/screens/RunningAgents";
 
 type PublicPosition = { ref: string; token: string; symbol: string | null; decimals: number | null; status: string; openedAt: number; closedAt: number | null;
   entryUsdtWei: string | null; exitUsdtWei: string | null; tokenAmount: string | null; pnlBps: string | null; closeReason: string | null;
@@ -408,7 +409,7 @@ export function AgenticPublicScreen({ wallet, go, baseAi = false, owner }: { wal
   const unsoldWhen = (atMs: number): string => { const text = relativeTime(atMs, Date.now()).text; return ai ? text.replaceAll(String.fromCharCode(0x2014), "-") : text; };
   const unsoldPlan = (p: PublicPosition) => <><strong>{unsoldWords(p.unsold?.code ?? "kept")}</strong>{p.unsold?.atMs == null ? null : <span>{unsoldWhen(p.unsold.atMs)}</span>}</>;
   return <div className="fl-shell fl-hired-agent-page fl-trade-detail-page">
-    {go === undefined ? null : <Button variant="ghost" size="sm" icon={<Icon name="chevron-right" size={14} style={{ transform: "rotate(180deg)" }} />} onClick={() => go("/account")}>My agents</Button>}
+    {go === undefined ? null : <Button variant="ghost" size="sm" icon={<Icon name="chevron-right" size={14} style={{ transform: "rotate(180deg)" }} />} onClick={() => { if (owner === undefined) { requestRunningTab(); go("/"); } else go("/account"); }}>My agents</Button>}
     <div className="fl-trade-hero">
       <div className="fl-trade-title-stack">
         <div className="fl-trade-title"><span className="fl-card__glyph" style={glyphStyle}><Icon name={hasGrid ? "grid-trading" : hasLp ? "lp-rebalance" : hasLending ? "health-shield" : "yield"} size={22} /></span><h1>{agent?.name ?? "Bankr Wallet"}</h1>

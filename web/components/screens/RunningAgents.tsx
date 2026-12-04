@@ -112,6 +112,12 @@ export function RunningAgentCard({ agent, go }: { agent: RunningAgent; go(route:
   </article>;
 }
 
+/* Operator ruling 2026-12-04: the public agent page's back link returns to the marketplace with the Running tab open. A
+   one-shot flag, so the URL and the proxy's route allowlist stay as they are. */
+let openRunningOnce = false;
+export function requestRunningTab(): void { openRunningOnce = true; }
+export function takeRunningTab(): boolean { const value = openRunningOnce; openRunningOnce = false; return value; }
+
 /** The chip's label: a live dot and "Running". */
 export function RunningChipLabel() {
   return <><span className="fl-chip__dot fl-running-dot" aria-hidden="true" />Running</>;

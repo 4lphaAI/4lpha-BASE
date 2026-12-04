@@ -12,7 +12,7 @@ import { AgentCard, Button, Category, EmptyState, FilterChip } from "@/design-sy
 import { AGENTS, baseAgentDeployPath, CATEGORY_LIST } from "@/lib/baseCatalogue";
 import { DeployAgentSection } from "@/components/screens/DeployAgentScreen";
 // Operator hotfix 2026-12-02: the Running tab, right of All.
-import { RUNNING_CSS, RunningAgentCard, RunningChipLabel, runningCatalogue, useRunningAgents } from "@/components/screens/RunningAgents";
+import { RUNNING_CSS, RunningAgentCard, RunningChipLabel, runningCatalogue, takeRunningTab, useRunningAgents } from "@/components/screens/RunningAgents";
 import { agenticEnabled } from "@/lib/agentic";
 
 const MARKETPLACE_CARD_CSS = `
@@ -31,7 +31,9 @@ const MARKETPLACE_CARD_CSS = `
 `;
 
 function MarketplaceScreen({ go, onHire, search = "" }) {
-  const [filter, setFilter] = React.useState("all");
+  const [filter, setFilter] = React.useState(() => agenticEnabled && takeRunningTab() ? "running" : "all");
+  const filtersRef = React.useRef(null);
+  React.useEffect(() => { if (filter === "running") filtersRef.current?.scrollIntoView({ block: "start" }); }, []);
   const query = search.trim().toLocaleLowerCase();
   const list = AGENTS.filter((agent) => {
     const matchesFilter = filter === "all" || agent.categoryId === filter;
@@ -60,7 +62,7 @@ function MarketplaceScreen({ go, onHire, search = "" }) {
         </div>
       </div>
 
-      <div className="fl-marketplace-filters" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", margin: "24px 0 20px" }}>
+      <div ref={filtersRef} className="fl-marketplace-filters" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", margin: "24px 0 20px" }}>
         <FilterChip active={filter === "all"} count={AGENTS.length} onClick={() => setFilter("all")} />
         {agenticEnabled ? <FilterChip label={<RunningChipLabel />} count={running.loaded && !running.failed ? running.agents.length : undefined} active={filter === "running"} onClick={() => setFilter("running")} /> : null}
         {CATEGORY_LIST.map((c) => (
