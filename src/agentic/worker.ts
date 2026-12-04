@@ -538,8 +538,17 @@ async function runGridFastPass(input: AgenticCycleInput, pending: Map<string, Sc
   }
 }
 
-/** LP-SAMPLING-SPEC 2: the LP and lending pass runs beside the main cycle, this often (start to start). */
+/** LP-SAMPLING-SPEC 2: each LP or lending wallet is stepped beside the main cycle, this often (start to start). */
 export const AGENTIC_RESERVE_PASS_MS = 5_000;
+/** LP-SAMPLING-SPEC 2.6: how often the reserve loop looks for a wallet that is due, and when a step is logged as slow. */
+export const AGENTIC_RESERVE_TICK_MS = 1_000;
+export const AGENTIC_RESERVE_SLOW_MS = 15_000;
+
+/** LP-SAMPLING-SPEC 2.6: the wallets to start now: none already running, each at least one interval after its last start. */
+export function reserveDueIds(ids: readonly string[], inFlight: ReadonlySet<string>, lastStart: ReadonlyMap<string, number>, nowMs: number,
+  intervalMs: number = AGENTIC_RESERVE_PASS_MS): string[] {
+  return ids.filter(id => !inFlight.has(id) && nowMs - (lastStart.get(id) ?? Number.NEGATIVE_INFINITY) >= intervalMs);
+}
 
 export function startAgenticLane(input: AgenticCycleInput, options: { dryRun: boolean; once: boolean;
   /** LP-SAMPLING-SPEC 2.5, test seam: the main cycle. Production never passes it. */ cycle?: typeof runAgenticCycle }) {
@@ -565,24 +574,36 @@ export function startAgenticLane(input: AgenticCycleInput, options: { dryRun: bo
   };
   // LP-SAMPLING-SPEC 2.1: the LP and lending steps run in their own loop, so a main cycle that fills the minute no longer
   // spaces LP samples past LP_MAX_HEAD_AGE_MS. Each step still takes the wallet fence and checks canClaim (2.2).
+  // 2.6: each wallet runs on its own clock, so a slow step of one wallet (a lending reserve, a full fee history read)
+  // never spaces another wallet's samples.
   const reserveDone = (async () => {
     if (!fastLp && !hostedLending) return;
+    const inFlight = new Map<string, Promise<void>>(), lastStart = new Map<string, number>();
     while (!stopping) {
-      const start = Date.now();
       if (fastLp || fastLending) {
         try {
-          for (const row of await input.store.wallets()) {
+          const rows = (await input.store.wallets()).filter(row => fastLp && isLpRow(row) || fastLending && isLendingRow(row));
+          const byId = new Map(rows.map(row => [row.pairingId, row]));
+          for (const id of reserveDueIds([...byId.keys()], new Set(inFlight.keys()), lastStart, Date.now())) {
             if (stopping || !input.instance.canClaim) break;
-            if (fastLp && isLpRow(row)) await runBaseLpStep(input, row, row.state === "bound" && input.lpEnabled !== true);
-            if (fastLending && isLendingRow(row)) await runBaseLendingStep(input, row, false);
+            const row = byId.get(id)!, started = Date.now();
+            lastStart.set(id, started);
+            inFlight.set(id, (async () => {
+              try {
+                if (isLpRow(row)) await runBaseLpStep(input, row, row.state === "bound" && input.lpEnabled !== true);
+                else await runBaseLendingStep(input, row, false);
+              } catch { console.error("agentic_reserve_fast_pass_failed"); }
+              const ms = Date.now() - started;
+              if (ms > AGENTIC_RESERVE_SLOW_MS) console.warn(`agentic_reserve_step_slow ${row.agentId ?? id} ${ms}ms`);
+            })().finally(() => { inFlight.delete(id); }));
           }
         } catch { console.error("agentic_reserve_fast_pass_failed"); }
       }
       if (stopping) break;
-      const delay = Math.max(0, AGENTIC_RESERVE_PASS_MS - (Date.now() - start));
-      await new Promise<void>(resolve => { const timer = setTimeout(resolve, delay); reserveWake = () => { clearTimeout(timer); resolve(); }; });
+      await new Promise<void>(resolve => { const timer = setTimeout(resolve, AGENTIC_RESERVE_TICK_MS); reserveWake = () => { clearTimeout(timer); resolve(); }; });
       reserveWake = null;
     }
+    await Promise.all(inFlight.values());
   })();
   const mainDone = (async () => {
     let nextCycleAt = 0;

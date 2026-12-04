@@ -492,8 +492,10 @@ export async function runAgenticLpStep(deps: LpDeps, input: AgenticWallet, recon
       || run.operation?.kind === "rotate" && !run.operation.withdrawn || run.operation?.kind === "close";
     let state: LpState;
     try { state = await getState(deps, run, ending, readingFees); }
-    catch {
-      noteLpBreach(run.agentId, "read-failed");
+    catch (error) {
+      // First line only, every URL removed: an RPC error names its endpoint, and a keyed endpoint must never reach the log.
+      const reason = String((error as Error)?.message ?? error).split("\n")[0]!.replace(/https?:\/\/\S+/gu, "[url]").slice(0, 80);
+      noteLpBreach(run.agentId, `read-failed ${reason}`);
       run.breach = null;
       if (run.operation?.kind === "compound") { run.step = null; accumulateResidual(run); run.phase = "active"; }
       await save();
