@@ -169,6 +169,10 @@ function flow(events: readonly Event[], amount: bigint, from: Address, to: Addre
     && events[0]!.topics[1] === wordTopic(from) && events[0]!.topics[2] === wordTopic(to) && words(events[0]!, 3, 1)?.[0] === amount;
 }
 
+/** LP-SAMPLING-SPEC 2.9: how far a manager Collect amount may exceed what the pool paid (rounding, raw units of either token). */
+export const LP_COLLECT_ROUNDING_RAW = 1_000n;
+function collectRounding(asked: bigint, paid: bigint): boolean { return asked >= paid && asked - paid <= LP_COLLECT_ROUNDING_RAW; }
+
 function proveEffects(plan: LpRawPlan, logs: readonly GridLog[], wallet: Address, stock: Address, pool: Address): Effect | null {
   const events: Event[] = logs.map(log => ({ log, topics: log.topics.map(topic => topic.toLowerCase() as Hex), data: log.data.toLowerCase() as Hex }));
   if (events.some(event => event.topics.some(topic => !/^0x[0-9a-f]{64}$/u.test(topic)))) return null;
@@ -218,9 +222,12 @@ function proveEffects(plan: LpRawPlan, logs: readonly GridLog[], wallet: Address
     || collect.topics[1] !== uintWord(plan.tokenId) || poolCollect.log.logIndex >= collect.log.logIndex
     || metadata.some(event => words(event, 1, 1)?.[0] !== plan.tokenId)) return null;
   const collected = words(collect, 2, 3), poolCollected = words(poolCollect, 4, 3);
+  // LP-SAMPLING-SPEC 2.9: Slipstream's manager emits the amounts it asked the pool for; the pool pays its own rounded amounts,
+  // observed 2 and 3 raw units lower (rotate withdraw 0xb966e0f9...3608, 2026-12-04). The pool's amounts are what moved, and
+  // `flow` below requires them to equal the two Transfer events. The manager's may exceed them by at most LP_COLLECT_ROUNDING_RAW.
   if (collected === null || poolCollected === null || collected[0] !== BigInt(wallet) || poolCollected[0] !== BigInt(wallet)
-    || collected[1] !== poolCollected[1] || collected[2] !== poolCollected[2]) return null;
-  const amounts = { amount0: collected[1]!, amount1: collected[2]! };
+    || !collectRounding(collected[1]!, poolCollected[1]!) || !collectRounding(collected[2]!, poolCollected[2]!)) return null;
+  const amounts = { amount0: poolCollected[1]!, amount1: poolCollected[2]! };
   if (!flow(token0, amounts.amount0, pool, wallet) || !flow(token1, amounts.amount1, pool, wallet)
     || amounts.amount0 > GRID_COLLECT_MAX || amounts.amount1 > GRID_COLLECT_MAX) return null;
   let principal = zero;
