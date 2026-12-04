@@ -8,7 +8,7 @@
    The JSX body is unchanged; only the IIFE wrapper, the design-system
    namespace proxies and the window globals became real imports/exports. */
 import React from "react";
-import { AgentCard, Button, EmptyState, FilterChip } from "@/design-system";
+import { AgentCard, Button, Category, EmptyState, FilterChip } from "@/design-system";
 import { AGENTS, baseAgentDeployPath, CATEGORY_LIST } from "@/lib/baseCatalogue";
 import { DeployAgentSection } from "@/components/screens/DeployAgentScreen";
 // Operator hotfix 2026-12-02: the Running tab, right of All.
@@ -64,7 +64,7 @@ function MarketplaceScreen({ go, onHire, search = "" }) {
         <FilterChip active={filter === "all"} count={AGENTS.length} onClick={() => setFilter("all")} />
         {agenticEnabled ? <FilterChip label={<RunningChipLabel />} count={running.loaded && !running.failed ? running.agents.length : undefined} active={filter === "running"} onClick={() => setFilter("running")} /> : null}
         {CATEGORY_LIST.map((c) => (
-          <FilterChip key={c.id} categoryId={c.id} count={count(c.id)} active={filter === c.id} onClick={() => setFilter(c.id)} />
+          <FilterChip key={c.id} label={Category(c.id).label} count={count(c.id)} active={filter === c.id} onClick={() => setFilter(c.id)} />
         ))}
       </div>
 
