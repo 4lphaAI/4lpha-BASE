@@ -22,16 +22,15 @@ const KIND_CARD: Readonly<Record<string, string>> = {
 const MODE_LOGO: Readonly<Record<string, string>> = { portfolio: RESOURCES.modeSmart, dca: RESOURCES.modeDca, schedule: RESOURCES.modeSched, ai: RESOURCES.modeAi };
 /* Operator ruling 2026-12-04 ("Ghi cứng số hôm nay"): the card's figures are a fixed snapshot read from each agent's public
    page on 2026-12-04, until a live count replaces it. Delegated is the hire's capital; volume is the USDC value the agent
-   swapped, plus for Grid and LP the liquidity the pool traded through its ranges; tx counts the agent's successful onchain
-   transactions ("+" where the public page lists only the latest 50 orders). An agent hired later has no entry and keeps
-   the venue strip. */
+   swapped, plus for Grid and LP the liquidity the pool traded through its ranges. An agent hired later has no entry and
+   keeps the venue strip. */
 const STATS_AS_OF = "Dec 4, 2026";
-const RUNNING_STATS: Readonly<Record<string, { delegated: string; volume: string; tx: string }>> = {
-  "0xf59714bd4de7f2e17d2e6a5d89aef524d4ee82bd": { delegated: "10", volume: "~10", tx: "4" },
-  "0x1d18750722183838967ee023ba5a477f09359271": { delegated: "105", volume: "85", tx: "4" },
-  "0xed97cd59dc74b454672a83000b8dcdbb0a2ab7dc": { delegated: "100", volume: "101", tx: "7" },
-  "0x5d76f7752f7b95e7f7e73fd87a062e0de36abc7d": { delegated: "150", volume: "~1,000", tx: "45+" },
-  "0x74ff978cff355d6175f92e69937e3151adbe29b0": { delegated: "100", volume: "9", tx: "3" },
+const RUNNING_STATS: Readonly<Record<string, { delegated: string; volume: string }>> = {
+  "0xf59714bd4de7f2e17d2e6a5d89aef524d4ee82bd": { delegated: "10", volume: "~10" },
+  "0x1d18750722183838967ee023ba5a477f09359271": { delegated: "105", volume: "85" },
+  "0xed97cd59dc74b454672a83000b8dcdbb0a2ab7dc": { delegated: "100", volume: "101" },
+  "0x5d76f7752f7b95e7f7e73fd87a062e0de36abc7d": { delegated: "150", volume: "~1,000" },
+  "0x74ff978cff355d6175f92e69937e3151adbe29b0": { delegated: "100", volume: "9" },
 };
 const REFRESH_MS = 30_000, PREFETCH_MS = 1_000;
 
@@ -101,8 +100,7 @@ export function RunningAgentCard({ agent, go }: { agent: RunningAgent; go(route:
     </div> : <div className="fl-card__spec fl-run-stats" data-run-stats={agent.walletAddress} title={"As of " + STATS_AS_OF}>
       <span className="fl-run-stat"><span className="fl-run-stat__label">Delegated</span><span className="fl-run-stat__value">{stats.delegated}<small>USDC</small></span></span>
       <span className="fl-card__spec-divider" aria-hidden="true" />
-      <span className="fl-run-stat fl-run-stat--end"><span className="fl-run-stat__label">Volume</span><span className="fl-run-stat__value">{stats.volume}<small>USDC</small></span></span>
-      <span className="fl-run-stat fl-run-stat--end"><span className="fl-run-stat__label">Onchain tx</span><span className="fl-run-stat__value">{stats.tx}</span></span>
+      <span className="fl-run-stat fl-run-stat--end"><span className="fl-run-stat__label">Total volume</span><span className="fl-run-stat__value">{stats.volume}<small>USDC</small></span></span>
     </div>}
     <div className="fl-card__foot">
       <div className="fl-card__price" style={{ display: "grid", gap: 4 }}>
@@ -123,9 +121,8 @@ export const RUNNING_CSS = `
 .fl-marketplace-page .fl-running-dot{background:var(--live);box-shadow:0 0 0 0 color-mix(in srgb,var(--live) 60%,transparent);animation:fl-running-pulse 1.8s ease-out infinite}
 @keyframes fl-running-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--live) 55%,transparent)}70%{box-shadow:0 0 0 6px transparent}100%{box-shadow:0 0 0 0 transparent}}
 @media (prefers-reduced-motion:reduce){.fl-marketplace-page .fl-running-dot{animation:none}}
-.fl-marketplace-page .fl-run-stats{grid-template-columns:minmax(0,1fr) auto auto auto;column-gap:var(--space-6)}
-.fl-marketplace-page .fl-run-stat{display:grid;gap:5px;min-width:0}
-.fl-marketplace-page .fl-run-stat--end{justify-items:end;text-align:right}
+.fl-marketplace-page .fl-run-stat{display:flex;align-items:baseline;gap:8px;min-width:0;white-space:nowrap}
+.fl-marketplace-page .fl-run-stat--end{justify-content:flex-end}
 .fl-marketplace-page .fl-run-stat__label{font:var(--weight-medium) 10px/1 var(--font-sans);color:var(--text-muted);text-transform:uppercase;letter-spacing:.06em}
 .fl-marketplace-page .fl-run-stat__value{font:var(--weight-semibold) var(--text-sm)/1 var(--font-mono);color:var(--ink-1);white-space:nowrap}
 .fl-marketplace-page .fl-run-stat__value small{margin-left:4px;font:var(--weight-medium) 10px/1 var(--font-sans);color:var(--text-muted)}
