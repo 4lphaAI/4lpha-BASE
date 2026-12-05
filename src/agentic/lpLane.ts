@@ -9,7 +9,7 @@ import { agenticUiString, type AgenticFence, type AgenticWallet } from "./domain
 import { recordAgenticConnection } from "./execute.js";
 import { lpFreshHead, lpMarketEligible, readLpState } from "./lpChain.js";
 import { LP_MIN_GAS_WEI, LP_PRICE_IMPACT_BPS, LP_SLIPPAGE_BPS, lpBreachSide, lpCompoundEligible, lpDecreaseMinimum, lpExitAllowed,
-  lpMintMinimum, lpObserveBreach, lpRotateRange, lpSwapPlan, type LpAmounts, type LpRange } from "./lpMath.js";
+  lpMintMinimum, lpObserveBreach, lpRotateMintRange, lpRotateRange, lpSwapPlan, type LpAmounts, type LpRange } from "./lpMath.js";
 import { buildLpCall, verifyLpReceipt, type LpRawPlan } from "./lpProtocol.js";
 import { LP_EMPTY_PAIR, lpProjection, lpWireAnchor, type AgenticLpRun, type LpOperation, type LpPair, type LpPlan, type LpRecordedStep } from "./lpRun.js";
 import { verifyAgenticReverted, verifyLpBankrSwap, type AgenticChain } from "./resolve.js";
@@ -28,6 +28,14 @@ const ticks = ({ tickLower, tickUpper }: LpRange): LpRange => ({ tickLower, tick
 const openingRange = (row: AgenticWallet): LpRange => ({ tickLower: row.hireParams!.settings.lpLowerTick!, tickUpper: row.hireParams!.settings.lpUpperTick! });
 const operation = (kind: LpOperation["kind"], range: LpRange, assets: LpPair = LP_EMPTY_PAIR): LpOperation =>
   ({ kind, range: ticks(range), assets, swapped: false, withdrawn: false, collected: false, side: null });
+/**
+ * An error's first line for the log, every URL of any scheme removed (an RPC or database endpoint can carry a key or a
+ * password; audit R4 P03), cut to 80 characters.
+ */
+export function lpLogReason(error: unknown): string {
+  return String((error as Error)?.message ?? error).split("\n")[0]!.replace(/[a-z][a-z0-9+.-]*:\/\/\S+/giu, "[url]").slice(0, 80);
+}
+
 /** LP-SAMPLING-SPEC 2.4: one log line when the reason a breach is (not) progressing changes for an agent, never per sample. */
 const breachReasons = new Map<string, string>();
 export function noteLpBreach(agentId: string, reason: string, log: (line: string) => void = line => console.warn(line)): void {
@@ -345,6 +353,8 @@ async function prepare(deps: LpDeps, row: AgenticWallet, run: AgenticLpRun, stat
   if (!includes(state.balance, amounts)) return null;
   const target = op.kind === "rotate" && !op.swapped
     ? lpRotateRange(op.range, tick, sqrtPriceX96, amounts, s.lpArMode === "swapless" ? "swapless" : "swapped")
+    // LP-SAMPLING-SPEC 2.12 (as BSC): after the swap, a two-sided rotate mint re-chooses its centered range at the fresh tick.
+    : op.kind === "rotate" && op.side === null ? { range: lpRotateMintRange(op.range, tick) }
     : { range: op.range, ...(op.side === null ? {} : { side: op.side }) };
   const range = target.range;
   op.side = target.side ?? null;
@@ -567,7 +577,7 @@ export async function runAgenticLpStep(deps: LpDeps, input: AgenticWallet, recon
     try { state = await getState(deps, run, ending, readingFees); }
     catch (error) {
       // First line only, every URL removed: an RPC error names its endpoint, and a keyed endpoint must never reach the log.
-      const reason = String((error as Error)?.message ?? error).split("\n")[0]!.replace(/https?:\/\/\S+/gu, "[url]").slice(0, 80);
+      const reason = lpLogReason(error);
       noteLpBreach(run.agentId, `read-failed ${reason}`);
       run.breach = null;
       if (run.operation?.kind === "compound") { run.step = null; accumulateResidual(run); run.phase = "active"; }
@@ -591,7 +601,10 @@ export async function runAgenticLpStep(deps: LpDeps, input: AgenticWallet, recon
     const id = randomUUID();
     let plan: LpPlan | null = null;
     try { plan = await prepare(deps, row, run, state, id); }
-    catch { /* Readable state with unsafe sizing can be reconsidered on the next eligible block. */ }
+    catch (error) {
+      // Readable state with unsafe sizing can be reconsidered on the next eligible block. LP-SAMPLING-SPEC 2.12: say why, once.
+      noteLpBreach(run.agentId, `prepare-failed ${lpLogReason(error)}`);
+    }
     if (plan === null) {
       if (op.kind === "rotate" && !op.withdrawn || op.kind === "compound") { accumulateResidual(run); run.phase = "active"; }
       await save();

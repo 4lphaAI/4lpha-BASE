@@ -83,6 +83,17 @@ export function lpRotateRange(prior: LpRange, tick: number, sqrtPriceX96: bigint
   return { range };
 }
 
+/**
+ * LP-SAMPLING-SPEC 2.12, ported from BSC `runLpRotate`/`chooseRange` (Custom, no brain): the rotate's mint range is not kept
+ * from the swap; it is re-chosen against the fresh tick, centered, with the planned width. BSC: "a resume re-chooses it against
+ * fresh evidence ... the cost of the re-choice is dust left in the wallet, never an unbounded execution."
+ */
+export function lpRotateMintRange(planned: LpRange, tick: number): LpRange {
+  const range = centeredRotationRange({ currentTick: tick, priorWidthTicks: planned.tickUpper - planned.tickLower, tickSpacing: GRID_TICK_SPACING });
+  if (!lpRangeValid(range) || tick <= range.tickLower || tick >= range.tickUpper) throw new Error("LP_ROTATE_RANGE");
+  return range;
+}
+
 export function lpCompoundEligible(range: LpRange, tick: number, fees: LpAmounts, sqrtPriceX96: bigint, budgetRaw: bigint, percent: number): boolean {
   if (tick <= range.tickLower || tick >= range.tickUpper || fees.amount0 <= 0n || fees.amount1 <= 0n
     || budgetRaw <= 0n || !Number.isInteger(percent) || percent < 1 || percent > 100) return false;
