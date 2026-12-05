@@ -135,14 +135,14 @@ export function lpStepText(kind: string): { title: string; detail: string } {
   return LP_STEP_TEXT[plan] ?? { title: kind.replaceAll("-", " "), detail: "Recorded on Base" };
 }
 
-export type LpRunLogStep = { kind: string; hash: string; title: string; detail: string };
+export type LpRunLogStep = { kind: string; hash: string; title: string; detail: string; atMs?: number };
 export type LpRunLogGroup = { name: string; steps: LpRunLogStep[] };
 
 /** Groups the recorded transactions into runs (Opening, Rebalance n, Compound n, Close), newest run first, steps in order. */
-export function lpRunLogGroups(transactions: readonly { kind: string; hash: string }[]): LpRunLogGroup[] {
+export function lpRunLogGroups(transactions: readonly { kind: string; hash: string; atMs?: number }[]): LpRunLogGroup[] {
   const groups: (LpRunLogGroup & { op: string })[] = [];
   const counts: Record<string, number> = {};
-  for (const { kind, hash } of transactions) {
+  for (const { kind, hash, atMs } of transactions) {
     const dash = kind.indexOf("-");
     const op = dash < 0 ? kind : kind.slice(0, dash), plan = dash < 0 ? "" : kind.slice(dash + 1);
     const text = lpStepText(kind);
@@ -154,9 +154,63 @@ export function lpRunLogGroups(transactions: readonly { kind: string; hash: stri
       const base = LP_GROUP_NAME[op] ?? op;
       groups.push({ op, name: op === "rotate" || op === "compound" ? `${base} ${counts[op]}` : base, steps: [] });
     }
-    groups.at(-1)!.steps.push({ kind, hash, ...text });
+    groups.at(-1)!.steps.push({ kind, hash, ...text, ...(atMs === undefined ? {} : { atMs }) });
   }
   return groups.reverse().map(({ name, steps }) => ({ name, steps }));
+}
+
+/** Run log (2026-12-05): a dispatch that did not land as planned, from the plane's bounded `events`. */
+export type LpRunEvent = { atMs: number; kind: string; outcome: "refused" | "send-refused" | "held"; reason: string; hash: string | null };
+export type LpRunLogFilter = "All" | "Success" | "Failed";
+export type LpRunLogRow = { key: string; title: string; detail: string; atMs: number | null; hash: string | null; tone: "danger" | "warning" | null };
+
+/** A failed dispatch in plain words. */
+export function lpFailureText(event: Pick<LpRunEvent, "outcome" | "reason">): { label: string; detail: string; tone: "danger" | "warning" } {
+  const code = event.reason;
+  if (event.outcome === "send-refused") return { label: "not sent", tone: "danger", detail: "The checks just before sending failed (price, range or balance moved). Nothing was sent." };
+  if (event.outcome === "refused") {
+    if (code === "BANKR_SLIPPAGE_EXCEEDED") return { label: "refused", tone: "danger", detail: "Bankr refused: the price moved past the slippage tolerance. Nothing was sent; retried after 5 minutes." };
+    const words = code.replace(/^BANKR_/u, "").toLowerCase().replaceAll("_", " ");
+    return { label: "refused", tone: "danger", detail: `Bankr refused (${words}). Nothing was sent.` };
+  }
+  const held: Readonly<Record<string, string>> = {
+    "no-clear-answer": "Held for review: Bankr gave no clear answer.",
+    "no-answer-recorded": "Held for review: the worker stopped before recording the answer.",
+    disputed: "Held for review: the receipt did not match the plan.",
+    reverted: "The transaction reverted on chain.",
+    "swap-not-filled": "Held for review: the swap did not fill as planned.",
+    "duplicate-operation": "Held for review: this operation was already recorded.",
+  };
+  return { label: code === "reverted" ? "reverted" : "held", tone: code === "reverted" ? "danger" : "warning", detail: held[code] ?? `Held for review (${code}).` };
+}
+
+/**
+ * The run log: runs newest first (Opening, Rebalance n, Compound n, Close, Recovery); inside a run, its steps and the failed
+ * dispatches that happened during it, in time order. `Success` keeps only recorded steps, `Failed` only failures and reverts.
+ */
+export function lpRunLog(transactions: readonly { kind: string; hash: string; atMs?: number }[], events: readonly LpRunEvent[],
+  filter: LpRunLogFilter): { name: string; rows: LpRunLogRow[] }[] {
+  const groups = lpRunLogGroups(transactions).reverse(); // oldest run first while placing failures
+  const rows = groups.map(group => group.steps.map((step, index): LpRunLogRow & { order: number } => ({
+    key: `${step.hash}-${index}`, title: step.title, detail: step.detail, atMs: step.atMs ?? null, hash: step.hash,
+    tone: step.kind === "verified-revert" ? "danger" : null, order: index })));
+  const startOf = (i: number) => rows[i]?.find(row => row.atMs !== null)?.atMs ?? null;
+  for (const [n, event] of events.entries()) {
+    // The latest run that started at or before the failure; a failure before every run goes to the first one.
+    let at = 0;
+    for (let i = 0; i < groups.length; i++) { const start = startOf(i); if (start !== null && start <= event.atMs) at = i; }
+    const text = lpFailureText(event);
+    if (rows[at] === undefined) { rows[at] = []; groups[at] = { name: "Run", steps: [] }; }
+    rows[at]!.push({ key: `event-${n}-${event.atMs}`, title: `${lpStepText(event.kind).title} · ${text.label}`, detail: text.detail,
+      atMs: event.atMs, hash: event.hash, tone: text.tone, order: Number.MAX_SAFE_INTEGER });
+  }
+  return groups.map((group, i) => ({
+    name: group.name,
+    rows: [...(rows[i] ?? [])]
+      .filter(row => filter === "All" || (filter === "Success" ? row.tone === null : row.tone !== null))
+      .sort((a, b) => a.atMs !== null && b.atMs !== null && a.atMs !== b.atMs ? a.atMs - b.atMs : a.order - b.order)
+      .map(({ order: _order, ...row }) => row),
+  })).filter(group => group.rows.length > 0).reverse();
 }
 
 export type LpAmounts = { amount0: string; amount1: string };
@@ -169,7 +223,9 @@ export type LpPublicView = {
   refusal?: string | null;
   hold?: "reorg" | null;
   lastAction: string | null;
-  transactions: { kind: string; hash: string }[];
+  transactions: { kind: string; hash: string; atMs?: number; block?: string }[];
+  /** Run log (2026-12-05): failed dispatches; read through lpRunEvents, never trusted as is. */
+  events?: unknown;
   pending?: { kind: string; status: "prepared" | "dispatched" | "broadcast" | "held"; hash: string | null } | null;
   pendingWitnesses?: number;
 };
@@ -193,7 +249,15 @@ export function isAgenticLpDto(value: unknown): value is LpPublicView {
       ["prepared", "dispatched", "broadcast", "held"].includes(pending.status) && (pending.hash === null || hash(pending.hash))) &&
     (pendingWitnesses === undefined || integer(pendingWitnesses) && pendingWitnesses >= 0) &&
     (lastAction === null || code(lastAction)) && Array.isArray(transactions) &&
-    transactions.every((tx: unknown) => record(tx) && code(tx.kind) && hash(tx.hash));
+    transactions.every((tx: unknown) => record(tx) && code(tx.kind) && hash(tx.hash) && (tx.atMs === undefined || integer(tx.atMs) && tx.atMs > 0));
+}
+
+/** The valid run log events of a view (a malformed one is dropped, never shown). */
+export function lpRunEvents(view: Pick<LpPublicView, "events">): LpRunEvent[] {
+  if (!Array.isArray(view.events)) return [];
+  return view.events.filter((e: unknown): e is LpRunEvent => record(e) && integer(e.atMs) && e.atMs > 0 && code(e.kind)
+    && (e.outcome === "refused" || e.outcome === "send-refused" || e.outcome === "held")
+    && typeof e.reason === "string" && /^[A-Za-z0-9_.-]{1,60}$/u.test(e.reason) && (e.hash === null || hash(e.hash)));
 }
 
 const LP_REFUSAL_TEXT: Readonly<Record<string, string>> = {

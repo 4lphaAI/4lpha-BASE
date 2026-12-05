@@ -18,8 +18,8 @@ import { LiquidityChart } from "@/components/lp/LiquidityChart";
 import { useBaseLpMarket } from "@/components/deploy/useBaseLpMarket";
 import { BASE_GRID_NFPM, BASE_GRID_STOCKS, gridLaneUsdcText, gridStockText } from "@/lib/agenticGrid";
 import { BASE_USDC_ICON, baseStockIcon } from "@/lib/baseStockIcons";
-import { LP_ORIENTATION, LP_SPACING, lpPositionAmounts, lpPriceText, lpRunLogGroups, lpSpotPrice, lpStatusNote, lpStepText,
-  type LpAmounts, type LpHireSettings, type LpPublicView } from "@/lib/agenticLp";
+import { LP_ORIENTATION, LP_SPACING, lpPositionAmounts, lpPriceText, lpRunEvents, lpRunLog, lpSpotPrice, lpStatusNote, lpStepText,
+  type LpAmounts, type LpHireSettings, type LpPublicView, type LpRunLogFilter } from "@/lib/agenticLp";
 import { formatPrice } from "@/lib/lp/range";
 
 const DUST_EXPLAINER = "Assets a mint or compound could not add to the position, valued at the pool price. They stay in the Bankr Wallet; the agent does not reuse them.";
@@ -56,15 +56,22 @@ function InfoHint({ text }: { text: string }) {
 const runGroup: React.CSSProperties = { padding: "14px 16px 6px", font: "var(--type-mono-xs)", letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--ink-1)" };
 const shortHash = (hash: string) => `${hash.slice(0, 6)}...${hash.slice(-4)}`;
 
-/** The grid run log's timeline row (`fl-activity` classes), with a Basescan link. */
-function LogRow({ title, detail, hash, tone }: { title: string; detail: string; hash: string | null; tone?: "warning" }) {
-  return <div className="fl-activity fl-activity--timeline">
-    <div className="fl-activity__rail"><span className={`fl-activity__node${tone === undefined ? "" : ` fl-activity__node--${tone}`}`} /></div>
+/** "12m ago" style, from a time in milliseconds (no U+2014 for a malformed time, the Base writing rule). */
+function agoText(atMs: number, nowMs: number): string {
+  const s = Math.max(0, Math.round((nowMs - atMs) / 1_000));
+  return s < 60 ? `${s}s ago` : s < 3_600 ? `${Math.floor(s / 60)}m ago` : s < 86_400 ? `${Math.floor(s / 3_600)}h ago` : `${Math.floor(s / 86_400)}d ago`;
+}
+
+/** The grid run log's timeline row (`fl-activity` classes), with its time and a Basescan link. */
+function LogRow({ title, detail, hash, tone, atMs = null }: { title: string; detail: string; hash: string | null; tone?: "warning" | "danger" | null; atMs?: number | null }) {
+  return <div className="fl-activity fl-activity--timeline" data-tone={tone ?? "ok"}>
+    <div className="fl-activity__rail"><span className={`fl-activity__node${tone == null ? "" : ` fl-activity__node--${tone}`}`} /></div>
     <div style={{ minWidth: 0 }}>
       <div className="fl-activity__title">{title}</div>
       <div className="fl-activity__detail">{detail}</div>
     </div>
     <div className="fl-activity__aside">
+      {atMs === null ? null : <span title={new Date(atMs).toISOString().replace("T", " ").slice(0, 19) + " UTC"}>{agoText(atMs, Date.now())}</span>}
       {hash === null || hash === "" ? null : <a className="fl-activity__link" href={`https://basescan.org/tx/${hash}`} target="_blank" rel="noreferrer"
         title="View on Basescan">{shortHash(hash)}<Icon name="external" size={12} /></a>}
     </div>
@@ -84,6 +91,8 @@ const txLink = (tx: string | null | undefined) => tx ? <a href={`https://basesca
 export function LpPublicBody({ lp, capital, hire = null, refresh }: { lp: LpPublicView; capital: string | null; hire?: LpHireSettings | null; refresh(): void }) {
   const { position, phase, transactions, pending, pendingWitnesses } = lp;
   const [tab, setTab] = React.useState("Overview");
+  const [runFilter, setRunFilter] = React.useState<LpRunLogFilter>("All");
+  const runLog = lpRunLog(lp.transactions, lpRunEvents(lp), runFilter);
   const [expanded, setExpanded] = React.useState(true);
   const stock = lp.stock.toLowerCase();
   const symbol = BASE_GRID_STOCKS.find((item) => item.address === stock)?.symbol ?? "Stock";
@@ -138,19 +147,24 @@ export function LpPublicBody({ lp, capital, hire = null, refresh }: { lp: LpPubl
     {statusNote === null ? null : <p className="fl-trade-message" role="status" data-testid="lp-status-note" style={{ marginBottom: 16 }}>{statusNote}</p>}
 
     {tab === "Run log" ? <Panel>
-      {/* Operator 2026-12-05: the grid's timeline rows, one block per run (newest first), plain-word steps in order. */}
+      {/* Operator 2026-12-05: the grid's timeline rows, one block per run (newest first), steps and failures in time order,
+          filtered All / Success / Failed as the other run logs. */}
+      <div style={{ padding: "12px 16px 0" }}>
+        <SegmentedToggle options={["All", "Success", "Failed"]} value={runFilter} onChange={(value: string) => setRunFilter(value === "Success" || value === "Failed" ? value : "All")} />
+      </div>
       <div data-testid="lp-run-log" style={{ maxHeight: 560, overflowY: "auto", padding: "4px 0 8px" }}>
-        {pending == null ? null : <div data-testid="lp-run-log-pending">
+        {pending == null || runFilter === "Success" ? null : <div data-testid="lp-run-log-pending">
           <div style={runGroup}>In progress</div>
           <LogRow tone="warning" title={lpStepText(`${({ rotating: "rotate", compounding: "compound", closing: "close" } as Record<string, string>)[phase] ?? "open"}-${pending.kind}`).title}
             detail={`${pending.status === "held" ? "Held for review" : pending.status === "broadcast" ? "Sent, waiting for the receipt" : "Being prepared"}${pendingWitnesses === undefined || pendingWitnesses === 0 ? "" : ` · ${pendingWitnesses} verified on Base, awaiting finality`}`}
             hash={pending.hash} />
         </div>}
-        {lpRunLogGroups(transactions).map((group) => <div key={group.name} data-testid="lp-run-log-group">
-          <div style={runGroup}>{group.name}<span style={{ color: "var(--text-subtle)" }}> · {group.steps.length} {group.steps.length === 1 ? "step" : "steps"}</span></div>
-          {group.steps.map((step, index) => <LogRow key={`${step.hash}-${index}`} title={step.title} detail={step.detail} hash={step.hash} />)}
+        {runLog.map((group) => <div key={group.name} data-testid="lp-run-log-group">
+          <div style={runGroup}>{group.name}<span style={{ color: "var(--text-subtle)" }}> · {group.rows.length} {group.rows.length === 1 ? "entry" : "entries"}</span></div>
+          {group.rows.map((row) => <LogRow key={row.key} title={row.title} detail={row.detail} hash={row.hash} tone={row.tone} atMs={row.atMs} />)}
         </div>)}
-        {pending == null && transactions.length === 0 ? <p style={{ padding: 16, margin: 0, color: "var(--text-subtle)" }}>No transactions recorded yet.</p> : null}
+        {runLog.length === 0 && (pending == null || runFilter === "Success")
+          ? <p style={{ padding: 16, margin: 0, color: "var(--text-subtle)" }}>{runFilter === "Failed" ? "No failed dispatches recorded." : "No transactions recorded yet."}</p> : null}
       </div>
     </Panel> : <Panel>
       <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, padding: 16, borderBottom: "1px solid var(--line-1)", flexWrap: "wrap" }}>

@@ -15,6 +15,7 @@ import { tradeSummary } from "../trade/view.js";
 import { isTradeDcaSettings, isTradeGridSettings, isTradeLendingSettings, isTradeLpSettings, isTradePortfolioSettings, isTradeScheduleSettings, isTradfiAiSettings, parseTradeSettings, type TradeSettings } from "../trade/settings.js";
 import { lendingProjection, newLendingRun } from "./lendingRun.js";
 import { lpProjection } from "./lpRun.js";
+import type { GridChain as LpTimeChain } from "./slipstream.js";
 import { newLpRun } from "./lpLane.js";
 import { agenticGridPublicView } from "./gridView.js";
 import type { GridChain } from "./slipstream.js";
@@ -34,6 +35,25 @@ import { EARN_PRODUCTS, earnSelfRescueCommand, type EarnProduct } from "./earnAd
 import { EARN_DUST_WEI, EARN_REDEEM_ALL_MS, earnEvidence } from "./earn.js";
 import { agenticMemeDecisionLogPublic } from "./config.js";
 import { memeDecisionLog, memeLastCycle } from "./memePublic.js";
+
+/** Run log (2026-12-05): block number to block time, read once per block (a block's time never changes). */
+const lpBlockTimes = new Map<string, number>();
+/** Gives every recorded LP transaction its block time: its own `atMs`, or the time of the block its witness names (older records). */
+async function lpTimedProjection<T extends { transactions: { atMs?: number; block?: string }[] }>(view: T, chain: LpTimeChain | undefined): Promise<T> {
+  if (chain === undefined) return view;
+  const transactions = await Promise.all(view.transactions.map(async tx => {
+    if (tx.atMs !== undefined || tx.block === undefined || !/^\d+$/u.test(tx.block)) return tx;
+    let atMs = lpBlockTimes.get(tx.block);
+    if (atMs === undefined) {
+      try {
+        const header = await chain.headerByNumber(BigInt(tx.block));
+        if (header !== null) { atMs = Number(header.timestamp) * 1_000; lpBlockTimes.set(tx.block, atMs); }
+      } catch { /* A failed read leaves the time out; the next page load tries again. */ }
+    }
+    return atMs === undefined ? tx : { ...tx, atMs };
+  }));
+  return { ...view, transactions };
+}
 
 /** An opaque public id: the first 16 hex of sha256 of the raw id, never the raw id. */
 const opaque = (id: string): string => createHash("sha256").update(id).digest("hex").slice(0, 16);
@@ -673,7 +693,7 @@ export function createAgenticPublicView(input: { store: AgenticStore; agents: Ag
       ...(portfolioView === undefined ? {} : { portfolio: portfolioView }),
       ...(dcaView === undefined ? {} : { dca: dcaView }),
       ...(gridView === undefined ? {} : { grid: gridView }),
-      ...(!lpHire || row.hireFacts?.lp === undefined ? {} : { lp: lpProjection(await input.store.lpRun(agent.id) ?? newLpRun(row)) }),
+      ...(!lpHire || row.hireFacts?.lp === undefined ? {} : { lp: await lpTimedProjection(lpProjection(await input.store.lpRun(agent.id) ?? newLpRun(row)), input.gridChain) }),
       ...(lendingView === undefined ? {} : { lending: lendingView }),
       ...(memeView === undefined ? {} : { meme: memeView }),
       ...(earnView === undefined ? {} : { earn: earnView }),

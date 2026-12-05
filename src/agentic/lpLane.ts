@@ -11,7 +11,7 @@ import { lpFreshHead, lpMarketEligible, readLpState } from "./lpChain.js";
 import { LP_MIN_GAS_WEI, LP_PRICE_IMPACT_BPS, LP_SLIPPAGE_BPS, lpBreachSide, lpCompoundEligible, lpDecreaseMinimum, lpExitAllowed,
   lpMintMinimum, lpObserveBreach, lpRotateMintRange, lpRotateRange, lpSwapPlan, type LpAmounts, type LpRange } from "./lpMath.js";
 import { buildLpCall, verifyLpReceipt, type LpRawPlan } from "./lpProtocol.js";
-import { LP_EMPTY_PAIR, lpProjection, lpWireAnchor, type AgenticLpRun, type LpOperation, type LpPair, type LpPlan, type LpRecordedStep } from "./lpRun.js";
+import { LP_EMPTY_PAIR, LP_EVENTS_KEPT, lpProjection, lpWireAnchor, type AgenticLpRun, type LpEvent, type LpOperation, type LpPair, type LpPlan, type LpRecordedStep } from "./lpRun.js";
 import { verifyAgenticReverted, verifyLpBankrSwap, type AgenticChain } from "./resolve.js";
 import { GRID_USDC, readGridBalance, type GridChain, type GridHeader } from "./slipstream.js";
 import type { AgenticStore, LpDisposition } from "./store.js";
@@ -66,6 +66,11 @@ export function refreshReadyBreach(run: AgenticLpRun, state: Pick<LpState, "head
 }
 /** Audit L01: how long after the original ready sample a ready breach may still be confirmed at a newer head. */
 export const LP_READY_REFRESH_MAX_MS = 120_000;
+
+/** Run log (2026-12-05): keeps the last LP_EVENTS_KEPT failed dispatches; display only. */
+function recordLpEvent(run: AgenticLpRun, event: LpEvent): void {
+  run.events = [...(run.events ?? []), event].slice(-LP_EVENTS_KEPT);
+}
 
 const exitAllowed = (run: AgenticLpRun, now: number, holdMs: number): boolean =>
   lpExitAllowed(run.exits, now, holdMs) && (run.openedAt == null || lpExitAllowed([run.openedAt], now, holdMs));
@@ -172,17 +177,22 @@ export async function releaseRuledSwap(deps: Pick<LpDeps, "chain">, run: Agentic
 
 async function settle(deps: LpDeps, run: AgenticLpRun): Promise<boolean> {
   const step = run.step!, op = run.operation!;
-  if (step.status === "dispatched") { step.status = "held"; step.reason = "unknown"; return true; }
+  // Run log: a step that becomes held is recorded once (a held step is re-verified every pass and stays quiet).
+  const hold = async (reason: string, why?: LpRecordedStep["reason"]): Promise<true> => {
+    if (step.status !== "held") recordLpEvent(run, { atMs: await deps.store.now(), kind: `${op.kind}-${step.plan.kind}`, outcome: "held", reason, hash: step.hash });
+    step.status = "held"; if (why !== undefined) step.reason = why; return true;
+  };
+  if (step.status === "dispatched") return hold("no-answer-recorded", "unknown");
   if (step.hash === null || step.reason === "split-swap" || step.reason === "failed-answer") return false;
   const plan = step.plan, latest = op.kind !== "close" && step.status === "broadcast";
   const priorTokenId = run.position?.tokenId ?? null;
   let userOpHash: Hex | undefined, principal: LpPair | undefined;
-  let actual: LpAmounts, number: bigint, hash: Hex, tokenId: bigint | null = null, liquidity = 0n;
+  let actual: LpAmounts, number: bigint, hash: Hex, tokenId: bigint | null = null, liquidity = 0n, atMs: number | undefined;
   if (plan.kind === "swap") {
     const verified = await verifyLpBankrSwap(deps.bankrChain, swapEvidence(run, step, plan), step.hash, latest);
     if (verified === null) return false;
-    if (verified.kind !== "fill" || verified.flows.outputRaw < BigInt(plan.minimum)) { step.status = "held"; return true; }
-    if (run.transactions.some(tx => tx.userOpHash === verified.userOpHash)) { step.status = "held"; return true; }
+    if (verified.kind !== "fill" || verified.flows.outputRaw < BigInt(plan.minimum)) return hold("swap-not-filled");
+    if (run.transactions.some(tx => tx.userOpHash === verified.userOpHash)) return hold("duplicate-operation");
     userOpHash = verified.userOpHash;
     const receipt = verified.evidence.observation.receipt;
     if (receipt.blockNumber == null || receipt.blockHash == null) return false;
@@ -190,8 +200,9 @@ async function settle(deps: LpDeps, run: AgenticLpRun): Promise<boolean> {
     const canonical = await deps.chain.headerByNumber(number), observed = await deps.chain.header(latest ? "latest" : "finalized");
     if (canonical === null || observed.number < number) return false;
     if (canonical.hash !== hash || observed.number === number && observed.hash !== hash || number <= BigInt(step.anchor.number)) {
-      step.status = "held"; step.reason = "disputed"; return true;
+      return hold("disputed", "disputed");
     }
+    atMs = Number(canonical.timestamp) * 1_000;
     actual = plan.tokenIn === 0 ? { amount0: -verified.flows.inputRaw, amount1: verified.flows.outputRaw }
       : { amount0: verified.flows.outputRaw, amount1: -verified.flows.inputRaw };
     op.assets = add(op.assets, actual);
@@ -201,7 +212,8 @@ async function settle(deps: LpDeps, run: AgenticLpRun): Promise<boolean> {
     const verified = await verifyLpReceipt(deps.chain, { plan: rawPlan(plan), wallet: run.wallet, stock: run.stock, hash: step.hash,
       head: latest ? "latest" : "finalized", anchor: stepAnchor(step) });
     if (verified.status === "pending") return false;
-    if (verified.status !== "verified") { step.status = "held"; return true; }
+    if (verified.status !== "verified") return hold(verified.status);
+    atMs = Number(verified.head.timestamp) * 1_000;
     actual = { amount0: verified.amount0, amount1: verified.amount1 };
     number = verified.head.number; hash = verified.head.hash; tokenId = verified.tokenId; liquidity = verified.liquidity;
     principal = wire({ amount0: verified.principal0, amount1: verified.principal1 });
@@ -231,7 +243,7 @@ async function settle(deps: LpDeps, run: AgenticLpRun): Promise<boolean> {
       actual = { amount0: -actual.amount0, amount1: -actual.amount1 };
     }
   }
-  run.transactions.push({ kind: `${op.kind}-${plan.kind}`, hash: step.hash, plan, assetDelta: wire(actual), tokenIdBefore: priorTokenId,
+  run.transactions.push({ kind: `${op.kind}-${plan.kind}`, hash: step.hash, ...(atMs === undefined ? {} : { atMs }), plan, assetDelta: wire(actual), tokenIdBefore: priorTokenId,
     tokenIdAfter: run.position?.tokenId ?? null, liquidityAfter: run.position?.liquidity ?? null,
     ...(principal === undefined ? {} : { principal }), ...(userOpHash === undefined ? {} : { userOpHash }) });
   run.lastAction = run.transactions.at(-1)!.kind;
@@ -457,6 +469,7 @@ async function send(deps: LpDeps, row: AgenticWallet, fence: AgenticFence, run: 
     const valid = await stillSendable(deps, row, run, state, now).catch(() => false);
     if (!valid) {
       noteLpBreach(run.agentId, `send-refused ${plan.kind}`);
+      recordLpEvent(run, { atMs: now, kind: `${run.operation?.kind ?? "lp"}-${plan.kind}`, outcome: "send-refused", reason: "checks-before-send", hash: null });
       run.step = null; await update(previous); return;
     }
     if (ending && plan.kind === "withdraw" && latest.timestamp >= BigInt(plan.deadline) - 5n) {
@@ -495,7 +508,12 @@ async function send(deps: LpDeps, row: AgenticWallet, fence: AgenticFence, run: 
       if (charged) run.exits.pop();
       run.nextWriteAt = now + (cls === "refused" || cls === "S6" ? BANKR_HOLD_RETRY_MS : BANKR_WRITE_SPACING_MS);
       run.refusal = refusalCode(result);
-    } else { step.status = "held"; step.reason = "unknown"; }
+      recordLpEvent(run, { atMs: now, kind: `${run.operation?.kind ?? "lp"}-${plan.kind}`, outcome: "refused",
+        reason: (result.kind === "cli-error" ? result.name : String(cls ?? result.kind)).slice(0, 60), hash: null });
+    } else {
+      step.status = "held"; step.reason = "unknown";
+      recordLpEvent(run, { atMs: now, kind: `${run.operation?.kind ?? "lp"}-${plan.kind}`, outcome: "held", reason: "no-clear-answer", hash: null });
+    }
     await update(sent, undefined, run.step === null ? "not-sent" : undefined);
     await recordAgenticConnection(deps.store, run.agentId, result, deps.base);
   } finally { await prepared.close(); }
