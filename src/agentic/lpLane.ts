@@ -67,6 +67,19 @@ export function refreshReadyBreach(run: AgenticLpRun, state: Pick<LpState, "head
 /** Audit L01: how long after the original ready sample a ready breach may still be confirmed at a newer head. */
 export const LP_READY_REFRESH_MAX_MS = 120_000;
 
+/**
+ * LP-SAMPLING-SPEC 2.13: a raw submit (not a swap) answered HTTP 400 with a well-formed JSON object that is no known class
+ * (classifier reason `other`) and carries no hash member of any kind: refused before sending. Anything else stays held (D20).
+ */
+export function submitRefusedBeforeSend(planKind: string, result: BankrResult): boolean {
+  const meta = result.meta;
+  return planKind !== "swap" && result.kind === "no-response" && meta?.cls === "unknown" && meta.httpStatus === 400 && meta.reason === "other"
+    && meta.answer !== undefined && meta.bareRefusal === true
+    // Every member known (an unlisted member could be a hash under another name) and none of them a hash or a request id; the
+    // adapter judged the values too (audit R5 Q01, `bankrBareRefusal`).
+    && !meta.answer.keys.some(key => key.startsWith("other:") || ["hash", "txHash", "transactionHash", "approvalTxHash", "requestId"].includes(key));
+}
+
 /** Run log (2026-12-05): keeps the last LP_EVENTS_KEPT failed dispatches; display only. */
 function recordLpEvent(run: AgenticLpRun, event: LpEvent): void {
   run.events = [...(run.events ?? []), event].slice(-LP_EVENTS_KEPT);
@@ -152,16 +165,25 @@ function refusalCode(answer: BankrResult): string | null {
  */
 export const LP_SWAP_RELEASE_ONCE = { agentId: "agentic-1b776dc05491f8f8ca7e", wallet: "0xf59714bd4de7f2e17d2e6a5d89aef524d4ee82bd",
   afterTx: "0xb966e0f91cb74077aefbfdaa9ccc0be332110a29d3c8858eb4a00c75de0a3608" } as const;
+/**
+ * Operator ruling 2026-12-05 ("làm cả 3 đi", LP-SAMPLING-SPEC 2.13): ONE release of the held rotate MINT of the same run, after its
+ * last approve `afterTx`. Bankr answered its raw submit HTTP 400 with an unrecognized body at 06:20:01 UTC; on chain the wallet
+ * nonce (15) and both balances showed nothing sent. Same conditions as the swap release, plus: the mint's own deadline is past at
+ * the finalized head, so a late inclusion of the old call would revert.
+ */
+export const LP_MINT_RELEASE_ONCE = { agentId: "agentic-1b776dc05491f8f8ca7e", wallet: "0xf59714bd4de7f2e17d2e6a5d89aef524d4ee82bd",
+  afterTx: "0x8bc35f01f3bafdaab3f995f68e191f8ac779223de560df348d2329bf83f958c7", planKind: "mint" } as const;
 export const LP_RELEASE_WINDOW_SECONDS = 300n;
 export async function releaseRuledSwap(deps: Pick<LpDeps, "chain">, run: AgenticLpRun,
-  pinned: { agentId: string; wallet: string; afterTx: string } = LP_SWAP_RELEASE_ONCE): Promise<boolean> {
-  const step = run.step, op = run.operation;
-  if (run.agentId !== pinned.agentId || run.wallet.toLowerCase() !== pinned.wallet || step === null || step.plan.kind !== "swap"
+  pinned: { agentId: string; wallet: string; afterTx: string; planKind?: "swap" | "mint" } = LP_SWAP_RELEASE_ONCE): Promise<boolean> {
+  const step = run.step, op = run.operation, kind = pinned.planKind ?? "swap";
+  if (run.agentId !== pinned.agentId || run.wallet.toLowerCase() !== pinned.wallet || step === null || step.plan.kind !== kind
     || step.status !== "held" || step.hash !== null || step.reason !== "unknown" || op === null || op.kind !== "rotate" || !op.withdrawn
-    || op.swapped || run.position !== null || run.transactions.at(-1)?.hash !== pinned.afterTx
+    || kind === "swap" && op.swapped || run.position !== null || run.transactions.at(-1)?.hash !== pinned.afterTx
     || (run.operatorReleases ?? []).includes(pinned.afterTx)) return false;
   const finalized = await deps.chain.header("finalized");
   if (finalized.timestamp < BigInt(step.anchor.timestamp) + LP_RELEASE_WINDOW_SECONDS) return false;
+  if (step.plan.kind === "mint" && finalized.timestamp <= BigInt(step.plan.deadline)) return false;
   const expected = raw(add(op.assets, raw(run.residual)));
   const latest = await deps.chain.header("latest");
   for (const head of [finalized, latest]) {
@@ -510,6 +532,17 @@ async function send(deps: LpDeps, row: AgenticWallet, fence: AgenticFence, run: 
       run.refusal = refusalCode(result);
       recordLpEvent(run, { atMs: now, kind: `${run.operation?.kind ?? "lp"}-${plan.kind}`, outcome: "refused",
         reason: (result.kind === "cli-error" ? result.name : String(cls ?? result.kind)).slice(0, 60), hash: null });
+    } else if (submitRefusedBeforeSend(plan.kind, result)) {
+      // Operator ruling 2026-12-05 ("làm cả 3 đi", LP-SAMPLING-SPEC 2.13): by Bankr's submit docs a call that is mined and reverts
+      // answers 400 WITH its transactionHash, and a wallet short of gas answers 400 with none; a 400 JSON object carrying no hash
+      // member at all was refused before sending. Released and retried after BANKR_HOLD_RETRY_MS, never paused. LP raw calls only.
+      run.step = null;
+      if (charged) run.exits.pop();
+      run.nextWriteAt = now + BANKR_HOLD_RETRY_MS;
+      run.refusal = null;
+      const error = result.meta?.answer?.error;
+      recordLpEvent(run, { atMs: now, kind: `${run.operation?.kind ?? "lp"}-${plan.kind}`, outcome: "refused",
+        reason: `SUBMIT_400${error == null || error === "unrecognized" ? "" : `_${error.replace(/[^A-Za-z0-9_.-]+/gu, "_")}`}`.slice(0, 60), hash: null });
     } else {
       step.status = "held"; step.reason = "unknown";
       recordLpEvent(run, { atMs: now, kind: `${run.operation?.kind ?? "lp"}-${plan.kind}`, outcome: "held", reason: "no-clear-answer", hash: null });
@@ -546,7 +579,7 @@ export async function runAgenticLpStep(deps: LpDeps, input: AgenticWallet, recon
     if (witness === "reorg") { run.hold = "reorg"; await save(); return; }
     if (witness === "wait") return;
     if (run.step !== null && run.step.status !== "prepared") {
-      if (await releaseRuledSwap(deps, run)) { await save("operator-release"); return; }
+      if (await releaseRuledSwap(deps, run) || await releaseRuledSwap(deps, run, LP_MINT_RELEASE_ONCE)) { await save("operator-release"); return; }
       if (await settle(deps, run)) await save();
       return;
     }

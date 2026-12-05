@@ -23,7 +23,7 @@ import { buildLendingCall, type LendingRawPlan } from "./lendingProtocol.js";
  * hash of an S5 answer only, never a witness (7.3). Kept beside `BawResult` rather than inside `baw.ts`, which this
  * package does not touch; the shape is the spec's.
  */
-export type BankrResultMeta = { httpStatus: number | null; cls: string; reason: string; hashHint: Hex | null; answer?: BankrAnswerShape };
+export type BankrResultMeta = { httpStatus: number | null; cls: string; reason: string; hashHint: Hex | null; answer?: BankrAnswerShape; bareRefusal?: true };
 /** Hotfix 2026-12-03: the closed shape of an unrecognized swap answer (S7, S8), so a held order shows what Bankr answered.
  *  Never `message`, the body or anything the request carried (3.2, 11.1): `error` is kept only as letters, spaces and `_ . -`
  *  (no digits, never a `bk_` prefix, so no API key can pass), else "unrecognized"; member names only from a closed list, the
@@ -37,6 +37,16 @@ export function bankrAnswerShape(value: Record<string, unknown> | null): BankrAn
   const known = names.filter(name => ANSWER_MEMBERS.has(name)).sort(), other = names.length - known.length;
   return { error: typeof error !== "string" ? null : ANSWER_ERROR.test(error) && !/^bk_/iu.test(error) ? error : "unrecognized",
     keys: other === 0 ? known : [...known, `other:${other}`] };
+}
+/** LP-SAMPLING-SPEC 2.13, audit R5 Q01: a raw submit's 400 body that can only be a refusal before sending, judged on the values,
+ *  not the names: members only `success`, `error`, `message`, `code`; `success` exactly false; every value a scalar; no 64-hex run
+ *  anywhere in the text (a hash under any name or inside a sentence); no word of a send in `error` or `message`. */
+const BARE_REFUSAL_MEMBERS: ReadonlySet<string> = new Set(["success", "error", "message", "code"]);
+const SEND_WORDS = /pending|confirm|timed?\s*-?out|broadcast|submitted|mined|included|receipt|sent|nonce|queued|userop|bundle/iu;
+export function bankrBareRefusal(text: string, value: Record<string, unknown>): boolean {
+  if (/[0-9a-f]{64}/iu.test(text) || value["success"] !== false) return false;
+  return Object.entries(value).every(([name, v]) => BARE_REFUSAL_MEMBERS.has(name)
+    && (v === null || typeof v === "boolean" || typeof v === "number" || typeof v === "string" && !SEND_WORDS.test(v)));
 }
 export type BankrResult = BawResult & { meta?: BankrResultMeta };
 export type PreparedBankr = Omit<PreparedBaw, "start"> & { start(): Promise<BankrResult> };
@@ -411,7 +421,13 @@ function bankrResult(call: BankrCall, o: Outcome): BankrResult {
     if (g.cls === "not-sent") return { kind: "cli-error", code: 429, name: "BANKR_RATE_LIMITED", orderId: null, sessionPresent, meta: meta("not-sent", "429") };
     if (g.cls === "refused") return { kind: "cli-error", code: o.status!, name: g.row.name, orderId: null, sessionPresent, meta: meta("refused", g.row.name) };
     if (g.cls === "validation") return { kind: "cli-error", code: 400, name: "BANKR_VALIDATION", orderId: null, sessionPresent, meta: meta("validation", "validation") };
-    return { kind: "no-response", code: "no-response", sessionPresent, meta: meta("unknown", g.reason) };
+    // Hotfix 2026-12-05 (LP-SAMPLING-SPEC 2.13): an unrecognized submit answer keeps its closed shape (status, `error` letters only,
+    // member names from the closed list), as the swap's S7/S8 since 2026-12-03, so a held raw call shows what Bankr answered.
+    let answer: BankrAnswerShape | undefined;
+    let bare = false;
+    try { const v: unknown = JSON.parse(o.text!); if (record(v)) { answer = bankrAnswerShape(v); bare = o.status === 400 && bankrBareRefusal(o.text!, v); } } catch { /* the reason already says scan or shape */ }
+    return { kind: "no-response", code: "no-response", sessionPresent,
+      meta: { ...meta("unknown", g.reason), ...(answer === undefined ? {} : { answer }), ...(bare ? { bareRefusal: true as const } : {}) } };
   }
   if (!answered) {
     const cls = call.command === "market-order swap" ? early : call.command === "wallet status" ? "unreachable" : "AGENTIC_UNREACHABLE";

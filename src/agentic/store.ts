@@ -147,8 +147,10 @@ function lpTransition(previous: AgenticLpRun | null, next: AgenticLpRun, fence: 
     // witnesses unchanged (no settlement is appended).
     const releases = previous.operatorReleases ?? [], nextReleases = next.operatorReleases ?? [], op = previous.operation;
     const lastTx = previous.transactions.at(-1)?.hash;
-    return !settled && grant === undefined && before?.status === "held" && before.hash === null && before.plan.kind === "swap"
-      && before.reason === "unknown" && after === null && op !== null && op.kind === "rotate" && op.withdrawn && !op.swapped
+    // LP-SAMPLING-SPEC 2.13: a held rotate mint (after the swap, or with no swap needed) is released the same way.
+    return !settled && grant === undefined && before?.status === "held" && before.hash === null
+      && (before.plan.kind === "swap" && op !== null && !op.swapped || before.plan.kind === "mint")
+      && before.reason === "unknown" && after === null && op !== null && op.kind === "rotate" && op.withdrawn
       && previous.position === null && lastTx !== undefined
       && nextReleases.length === releases.length + 1 && releases.every((tx, index) => nextReleases[index] === tx)
       && nextReleases.at(-1) === lastTx && !releases.includes(lastTx)
