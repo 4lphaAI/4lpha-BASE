@@ -106,7 +106,10 @@ function gridLatestPending(order: AgenticOrder): boolean {
   return witness !== null && witness !== "final";
 }
 
-function lpTransition(previous: AgenticLpRun | null, next: AgenticLpRun, fence: AgenticFence, grant?: number, disposition?: "not-sent"): boolean {
+/** "not-sent": a dispatched request that never reached Bankr. "operator-release": LP-SAMPLING-SPEC 2.11, the one ruled release of a
+ * held hashless LP swap whose send window is final with no token movement. */
+export type LpDisposition = "not-sent" | "operator-release";
+function lpTransition(previous: AgenticLpRun | null, next: AgenticLpRun, fence: AgenticFence, grant?: number, disposition?: LpDisposition): boolean {
   const before = previous?.step ?? null, after = next.step;
   if (previous === null) {
     return grant === undefined && disposition === undefined && (after === null || after.status === "prepared")
@@ -135,6 +138,21 @@ function lpTransition(previous: AgenticLpRun | null, next: AgenticLpRun, fence: 
       && previous.hold === null && next.hold === null && previous.operation !== null
       && before.id === after.id && canonicalEncode(before.plan) === canonicalEncode(after.plan)
       && after.hash === null && after.claimant === fence.holder && after.fenceToken === fence.token
+      && canonicalEncode(next.position) === canonicalEncode(previous.position);
+  }
+  if (disposition === "operator-release") {
+    // LP-SAMPLING-SPEC 2.11: only a held swap with no hash and reason `unknown`, in a rotate that has withdrawn and not swapped,
+    // with no position, released to no step, recording exactly one more consumed release whose token is the run's last recorded
+    // transaction (audit R3 N01: the store, not only the lane, pins the shape), with operation, position, transactions and
+    // witnesses unchanged (no settlement is appended).
+    const releases = previous.operatorReleases ?? [], nextReleases = next.operatorReleases ?? [], op = previous.operation;
+    const lastTx = previous.transactions.at(-1)?.hash;
+    return !settled && grant === undefined && before?.status === "held" && before.hash === null && before.plan.kind === "swap"
+      && before.reason === "unknown" && after === null && op !== null && op.kind === "rotate" && op.withdrawn && !op.swapped
+      && previous.position === null && lastTx !== undefined
+      && nextReleases.length === releases.length + 1 && releases.every((tx, index) => nextReleases[index] === tx)
+      && nextReleases.at(-1) === lastTx && !releases.includes(lastTx)
+      && canonicalEncode(next.operation) === canonicalEncode(op)
       && canonicalEncode(next.position) === canonicalEncode(previous.position);
   }
   if (disposition !== undefined) {
@@ -1588,7 +1606,7 @@ export class AgenticStore {
   }
 
   /** The LP state, effects and receipt witness advance together under one fenced revision. */
-  async putLpRun(row: AgenticWallet, fence: AgenticFence, previous: AgenticLpRun | null, next: AgenticLpRun, grant?: number, disposition?: "not-sent"): Promise<boolean> {
+  async putLpRun(row: AgenticWallet, fence: AgenticFence, previous: AgenticLpRun | null, next: AgenticLpRun, grant?: number, disposition?: LpDisposition): Promise<boolean> {
     if (row.walletAddress !== fence.walletAddress || next.agentId !== row.agentId || next.wallet !== row.walletAddress
       || next.stock !== row.hireFacts?.lp?.stock || next.pool !== row.hireFacts.lp.pool
       || next.version !== (previous?.version ?? -1) + 1 || !lpTransition(previous, next, fence, grant, disposition)) return false;

@@ -13,8 +13,8 @@ import { LP_MIN_GAS_WEI, LP_PRICE_IMPACT_BPS, LP_SLIPPAGE_BPS, lpBreachSide, lpC
 import { buildLpCall, verifyLpReceipt, type LpRawPlan } from "./lpProtocol.js";
 import { LP_EMPTY_PAIR, lpProjection, lpWireAnchor, type AgenticLpRun, type LpOperation, type LpPair, type LpPlan, type LpRecordedStep } from "./lpRun.js";
 import { verifyAgenticReverted, verifyLpBankrSwap, type AgenticChain } from "./resolve.js";
-import { GRID_USDC, type GridChain, type GridHeader } from "./slipstream.js";
-import type { AgenticStore } from "./store.js";
+import { GRID_USDC, readGridBalance, type GridChain, type GridHeader } from "./slipstream.js";
+import type { AgenticStore, LpDisposition } from "./store.js";
 
 type LpDeps = { store: AgenticStore; chain: GridChain; bankrChain: AgenticChain; runner: BankrRunner; base: BaseAgenticConfig;
   masterKey: Buffer; holder: string; canClaim: () => boolean; enabled: boolean };
@@ -125,6 +125,41 @@ function refusalCode(answer: BankrResult): string | null {
   if (answer.name === "SESSION_EXPIRED") return "key-revoked";
   return BANKR_REFUSALS.find(r => r.name === answer.name)?.hold ?? GRID_REFUSALS.find(r => r.name === answer.name)?.hold
     ?? (answer.meta?.cls === "AGENTIC_QUOTE_REFUSED" ? "quote-refused" : null);
+}
+
+/**
+ * Operator ruling 2026-12-05 ("Release + S6 refusal", LP-SAMPLING-SPEC 2.11): ONE release of ONE held LP swap, an exception to
+ * D20 for this run only (as the Smart Portfolio S8 rollback of 2026-12-03). The rotate swap after withdraw `afterTx` got Bankr
+ * `400 slippage_exceeded` (S8 before 2.10), so it is held with no hash. Released only when: it is exactly that run, agent and
+ * wallet, the step is a held swap with no hash and reason `unknown` in a rotate that has withdrawn and not swapped, the last
+ * recorded transaction is `afterTx`, the release was not consumed, the common finalized head is at least
+ * LP_RELEASE_WINDOW_SECONDS after the step's anchor (the send window is final), and at both the finalized and the latest head the
+ * wallet holds exactly the step's operation assets plus the residual in each token (no token moved). Then the step is cleared,
+ * the release recorded once, and the rotate prepares a new swap.
+ */
+export const LP_SWAP_RELEASE_ONCE = { agentId: "agentic-1b776dc05491f8f8ca7e", wallet: "0xf59714bd4de7f2e17d2e6a5d89aef524d4ee82bd",
+  afterTx: "0xb966e0f91cb74077aefbfdaa9ccc0be332110a29d3c8858eb4a00c75de0a3608" } as const;
+export const LP_RELEASE_WINDOW_SECONDS = 300n;
+export async function releaseRuledSwap(deps: Pick<LpDeps, "chain">, run: AgenticLpRun,
+  pinned: { agentId: string; wallet: string; afterTx: string } = LP_SWAP_RELEASE_ONCE): Promise<boolean> {
+  const step = run.step, op = run.operation;
+  if (run.agentId !== pinned.agentId || run.wallet.toLowerCase() !== pinned.wallet || step === null || step.plan.kind !== "swap"
+    || step.status !== "held" || step.hash !== null || step.reason !== "unknown" || op === null || op.kind !== "rotate" || !op.withdrawn
+    || op.swapped || run.position !== null || run.transactions.at(-1)?.hash !== pinned.afterTx
+    || (run.operatorReleases ?? []).includes(pinned.afterTx)) return false;
+  const finalized = await deps.chain.header("finalized");
+  if (finalized.timestamp < BigInt(step.anchor.timestamp) + LP_RELEASE_WINDOW_SECONDS) return false;
+  const expected = raw(add(op.assets, raw(run.residual)));
+  const latest = await deps.chain.header("latest");
+  for (const head of [finalized, latest]) {
+    const [usdc, stock] = await Promise.all([readGridBalance(deps.chain, GRID_USDC, run.wallet, head.hash),
+      readGridBalance(deps.chain, run.stock, run.wallet, head.hash)]);
+    if (usdc !== expected.amount0 || stock !== expected.amount1) return false;
+  }
+  run.step = null;
+  run.operatorReleases = [...(run.operatorReleases ?? []), pinned.afterTx];
+  noteLpBreach(run.agentId, "operator-release");
+  return true;
 }
 
 async function settle(deps: LpDeps, run: AgenticLpRun): Promise<boolean> {
@@ -466,9 +501,9 @@ export async function runAgenticLpStep(deps: LpDeps, input: AgenticWallet, recon
     let previous = await deps.store.lpRun(row.agentId);
     if (previous === null && (reconcileOnly || row.state === "bound" && !deps.enabled)) return;
     const run = previous === null ? newLpRun(row) : structuredClone(previous);
-    const save = async (): Promise<boolean> => {
+    const save = async (disposition?: LpDisposition): Promise<boolean> => {
       run.version = (previous?.version ?? -1) + 1;
-      if (!await deps.store.putLpRun(row, fence, previous, run)) return false;
+      if (!await deps.store.putLpRun(row, fence, previous, run, undefined, disposition)) return false;
       previous = structuredClone(run);
       return true;
     };
@@ -483,6 +518,7 @@ export async function runAgenticLpStep(deps: LpDeps, input: AgenticWallet, recon
     if (witness === "reorg") { run.hold = "reorg"; await save(); return; }
     if (witness === "wait") return;
     if (run.step !== null && run.step.status !== "prepared") {
+      if (await releaseRuledSwap(deps, run)) { await save("operator-release"); return; }
       if (await settle(deps, run)) await save();
       return;
     }

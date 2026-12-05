@@ -60,6 +60,9 @@ export type BankrRefusal = { status: number; error: string; name: string; kind: 
 const refusal = (status: number, error: string, name: string, kind: BankrRefusal["kind"], hold: string | null = null): BankrRefusal => ({ status, error, name, kind, hold });
 export const BANKR_REFUSALS: readonly BankrRefusal[] = [
   refusal(400, "simulation_reverted", "BANKR_SIMULATION_REVERTED", "order"),
+  // Operator ruling 2026-12-05 ("Release + S6 refusal", LP-SAMPLING-SPEC 2.10): Bankr's pre-send slippage check. An order refusal
+  // (S6, nothing sent, no hold code): the order is released and retried after BANKR_HOLD_RETRY_MS, as price_impact_exceeded.
+  refusal(400, "slippage_exceeded", "BANKR_SLIPPAGE_EXCEEDED", "order"),
   // Matched only with an `errors` array (`api.yaml:4725-4737`); alert `bankr_invalid_body`, a 4lpha bug.
   refusal(400, "Invalid request body", "BANKR_INVALID_BODY", "order"),
   refusal(401, "Invalid API key", "SESSION_EXPIRED", "credential"),

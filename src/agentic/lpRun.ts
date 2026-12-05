@@ -33,6 +33,8 @@ export type AgenticLpRun = {
   refusal?: string | null;
   feeCheckpoint?: { tokenId: string; block: string; hash: Hex } | null;
   feeAttributionIncomplete?: boolean;
+  /** LP-SAMPLING-SPEC 2.11: the transactions after which an operator-ruled release of a held hashless swap was consumed (each once). */
+  operatorReleases?: string[];
   observer?: string | null;
   openedAt?: number | null;
 };
