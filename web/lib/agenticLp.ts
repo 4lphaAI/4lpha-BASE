@@ -116,6 +116,49 @@ export function lpPositionAmounts(liquidity: string, tickLower: number, tickUppe
   return { usdc: raw0 / 1e6, stock: raw1 / 1e8 };
 }
 
+/** Run log (operator 2026-12-05, "sửa lại cái run log cho dễ nhìn"): each recorded transaction in plain words. */
+const LP_STEP_TEXT: Readonly<Record<string, { title: string; detail: string }>> = {
+  withdraw: { title: "Withdraw position", detail: "Removed the liquidity and collected its fees to the wallet" },
+  swap: { title: "Swap to balance", detail: "Swapped part of one token so both sides fit the range" },
+  approve: { title: "Approve token", detail: "Allowed the position manager to use the amount" },
+  mint: { title: "Mint position", detail: "Opened the range with both tokens" },
+  collect: { title: "Collect fees", detail: "Claimed the fees the position earned" },
+  increase: { title: "Add fees to position", detail: "Put the collected fees back into the same position" },
+};
+const LP_GROUP_NAME: Readonly<Record<string, string>> = { open: "Opening", rotate: "Rebalance", compound: "Compound", close: "Close", verified: "Recovery" };
+
+/** A recorded step `<operation>-<plan>` (for example `rotate-mint`) in plain words. */
+export function lpStepText(kind: string): { title: string; detail: string } {
+  if (kind === "verified-revert") return { title: "Reverted transaction", detail: "A recorded transaction reverted on chain" };
+  const dash = kind.indexOf("-"), op = dash < 0 ? kind : kind.slice(0, dash), plan = dash < 0 ? "" : kind.slice(dash + 1);
+  if (op === "rotate" && plan === "mint") return { title: "Mint new position", detail: "Opened the new range around the price with both tokens" };
+  return LP_STEP_TEXT[plan] ?? { title: kind.replaceAll("-", " "), detail: "Recorded on Base" };
+}
+
+export type LpRunLogStep = { kind: string; hash: string; title: string; detail: string };
+export type LpRunLogGroup = { name: string; steps: LpRunLogStep[] };
+
+/** Groups the recorded transactions into runs (Opening, Rebalance n, Compound n, Close), newest run first, steps in order. */
+export function lpRunLogGroups(transactions: readonly { kind: string; hash: string }[]): LpRunLogGroup[] {
+  const groups: (LpRunLogGroup & { op: string })[] = [];
+  const counts: Record<string, number> = {};
+  for (const { kind, hash } of transactions) {
+    const dash = kind.indexOf("-");
+    const op = dash < 0 ? kind : kind.slice(0, dash), plan = dash < 0 ? "" : kind.slice(dash + 1);
+    const text = lpStepText(kind);
+    const current = groups.at(-1);
+    // A new run starts with a new operation, or with the first step of a repeated one (a second rebalance, compound or close).
+    const restarts = op === "rotate" && plan === "withdraw" || op === "compound" && plan === "collect" || op === "close" && plan === "withdraw";
+    if (current === undefined || current.op !== op || restarts && current.steps.length > 0) {
+      counts[op] = (counts[op] ?? 0) + 1;
+      const base = LP_GROUP_NAME[op] ?? op;
+      groups.push({ op, name: op === "rotate" || op === "compound" ? `${base} ${counts[op]}` : base, steps: [] });
+    }
+    groups.at(-1)!.steps.push({ kind, hash, ...text });
+  }
+  return groups.reverse().map(({ name, steps }) => ({ name, steps }));
+}
+
 export type LpAmounts = { amount0: string; amount1: string };
 export type LpPublicView = {
   pool: string; stock: string; phase: string;

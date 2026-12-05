@@ -18,7 +18,7 @@ import { LiquidityChart } from "@/components/lp/LiquidityChart";
 import { useBaseLpMarket } from "@/components/deploy/useBaseLpMarket";
 import { BASE_GRID_NFPM, BASE_GRID_STOCKS, gridLaneUsdcText, gridStockText } from "@/lib/agenticGrid";
 import { BASE_USDC_ICON, baseStockIcon } from "@/lib/baseStockIcons";
-import { LP_ORIENTATION, LP_SPACING, lpPositionAmounts, lpPriceText, lpSpotPrice, lpStatusNote,
+import { LP_ORIENTATION, LP_SPACING, lpPositionAmounts, lpPriceText, lpRunLogGroups, lpSpotPrice, lpStatusNote, lpStepText,
   type LpAmounts, type LpHireSettings, type LpPublicView } from "@/lib/agenticLp";
 import { formatPrice } from "@/lib/lp/range";
 
@@ -51,6 +51,24 @@ function InfoHint({ text }: { text: string }) {
       font: "var(--weight-regular) var(--text-xs)/1.5 var(--font-sans)", color: "var(--ink-1)", textTransform: "none", letterSpacing: "normal",
       whiteSpace: "normal", textAlign: "left" }}>{text}</span> : null}
   </span>;
+}
+
+const runGroup: React.CSSProperties = { padding: "14px 16px 6px", font: "var(--type-mono-xs)", letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--ink-1)" };
+const shortHash = (hash: string) => `${hash.slice(0, 6)}...${hash.slice(-4)}`;
+
+/** The grid run log's timeline row (`fl-activity` classes), with a Basescan link. */
+function LogRow({ title, detail, hash, tone }: { title: string; detail: string; hash: string | null; tone?: "warning" }) {
+  return <div className="fl-activity fl-activity--timeline">
+    <div className="fl-activity__rail"><span className={`fl-activity__node${tone === undefined ? "" : ` fl-activity__node--${tone}`}`} /></div>
+    <div style={{ minWidth: 0 }}>
+      <div className="fl-activity__title">{title}</div>
+      <div className="fl-activity__detail">{detail}</div>
+    </div>
+    <div className="fl-activity__aside">
+      {hash === null || hash === "" ? null : <a className="fl-activity__link" href={`https://basescan.org/tx/${hash}`} target="_blank" rel="noreferrer"
+        title="View on Basescan">{shortHash(hash)}<Icon name="external" size={12} /></a>}
+    </div>
+  </div>;
 }
 
 function Panel({ children }: { children: React.ReactNode }) {
@@ -120,20 +138,19 @@ export function LpPublicBody({ lp, capital, hire = null, refresh }: { lp: LpPubl
     {statusNote === null ? null : <p className="fl-trade-message" role="status" data-testid="lp-status-note" style={{ marginBottom: 16 }}>{statusNote}</p>}
 
     {tab === "Run log" ? <Panel>
-      <div data-testid="lp-run-log" style={{ padding: 16, maxHeight: 520, overflowY: "auto" }}>
-        {pending == null ? null : <div style={{ padding: "12px 0", borderBottom: "1px solid var(--line-1)" }}>
-          <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
-            <strong>{words(pending.kind)}</strong><small>· {pending.status}</small>
-          </div>
-          <div>Current step{pendingWitnesses === undefined || pendingWitnesses === 0 ? "" : ` · ${pendingWitnesses} verified on Base · Awaiting finality`}</div>
-          {txLink(pending.hash)}
+      {/* Operator 2026-12-05: the grid's timeline rows, one block per run (newest first), plain-word steps in order. */}
+      <div data-testid="lp-run-log" style={{ maxHeight: 560, overflowY: "auto", padding: "4px 0 8px" }}>
+        {pending == null ? null : <div data-testid="lp-run-log-pending">
+          <div style={runGroup}>In progress</div>
+          <LogRow tone="warning" title={lpStepText(`${({ rotating: "rotate", compounding: "compound", closing: "close" } as Record<string, string>)[phase] ?? "open"}-${pending.kind}`).title}
+            detail={`${pending.status === "held" ? "Held for review" : pending.status === "broadcast" ? "Sent, waiting for the receipt" : "Being prepared"}${pendingWitnesses === undefined || pendingWitnesses === 0 ? "" : ` · ${pendingWitnesses} verified on Base, awaiting finality`}`}
+            hash={pending.hash} />
         </div>}
-        {[...transactions].reverse().map(({ kind, hash }, index) => <div key={`${hash}-${index}`} style={{ padding: "12px 0", borderBottom: "1px solid var(--line-1)" }}>
-          <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}><strong>{words(kind)}</strong></div>
-          <div>Recorded on Base</div>
-          <a href={`https://basescan.org/tx/${hash}`} target="_blank" rel="noreferrer" className="fl-btn fl-btn--ghost fl-btn--sm" style={{ gap: 5, textDecoration: "none" }}>Tx <Icon name="external" size={12} /></a>
+        {lpRunLogGroups(transactions).map((group) => <div key={group.name} data-testid="lp-run-log-group">
+          <div style={runGroup}>{group.name}<span style={{ color: "var(--text-subtle)" }}> · {group.steps.length} {group.steps.length === 1 ? "step" : "steps"}</span></div>
+          {group.steps.map((step, index) => <LogRow key={`${step.hash}-${index}`} title={step.title} detail={step.detail} hash={step.hash} />)}
         </div>)}
-        {pending == null && transactions.length === 0 ? <div title="no recorded activity">-</div> : null}
+        {pending == null && transactions.length === 0 ? <p style={{ padding: 16, margin: 0, color: "var(--text-subtle)" }}>No transactions recorded yet.</p> : null}
       </div>
     </Panel> : <Panel>
       <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, padding: 16, borderBottom: "1px solid var(--line-1)", flexWrap: "wrap" }}>
