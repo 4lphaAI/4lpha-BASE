@@ -1203,6 +1203,60 @@ export async function disposeBankrNoOperationOnce(deps: BankrDeps & { holder: st
 }
 
 /**
+ * Operator ruling of 2026-12-05 ("Gỡ 1 lần"): ONE manual rollback of ONE held Smart Portfolio rebalance sell, an exception to
+ * D20 for this order only. Bankr answered the sell HTTP 400 `slippage_exceeded` (S8 then; an S6 order refusal since a33f1ef,
+ * which does not reach an order already held), so no hash exists and the hashless reconcile finds no operation. The rollback is
+ * allowed only when, at the common finalized head: the order is exactly the pinned key on the pinned wallet, still open, held
+ * `no-response`, with no hash, no witness and no disposition, sells the pinned stock for USDC, and its recorded answer is that
+ * 400 `slippage_exceeded`; the whole send window is final and holds no wallet operation and no debit of the stock
+ * (`no-wallet-operation-in-window`); and the wallet still holds exactly the pinned stock balance it held before the sell.
+ * Without `apply` it prints the checks and writes nothing.
+ */
+export const SLIPPAGE_REFUSED_ROLLBACK_ONCE = { orderKey: "0x343dbf09358e8157c7abec40bd054b1d04691bc27d1615a80b580dc52f55c39b",
+  wallet: "0xed97cd59dc74b454672a83000b8dcdbb0a2ab7dc", stock: "0xb2000000000000000000002d0ba3164cc74f58b7",
+  stockBalance: 117_969_020_000_000_000n } as const;
+export async function disposeBankrSlippageRefusedOnce(deps: BankrDeps & { holder: string }, orderKey: string, apply: boolean,
+  pinned: { orderKey: string; wallet: string; stock: string; stockBalance: bigint } = SLIPPAGE_REFUSED_ROLLBACK_ONCE): Promise<Record<string, unknown>> {
+  if (orderKey !== pinned.orderKey) throw new Error("AGENTIC_EXCEPTION_NOT_AUTHORIZED");
+  const { store, journal } = deps;
+  const chain = deps.chain.at?.("finalized") ?? deps.chain;
+  const first = await store.getOrder(orderKey);
+  if (first === null || first.kind !== "swap" || first.walletAddress !== pinned.wallet) throw new Error("AGENTIC_GATE_TARGET");
+  const fence = await acquireAgenticFence(store, first.walletAddress, deps.holder);
+  if (fence === null) throw new Error("agentic_wallet_busy");
+  try {
+    const row = await store.getOrder(orderKey);
+    if (row === null) throw new Error("AGENTIC_GATE_TARGET");
+    const prior = priorEvidence(row), end = prior["portfolioAnswerAtMs"];
+    const answer = prior["answer"] as Record<string, unknown> | undefined;
+    const shape = row.outcome === "open" && row.dispatch === "spawned" && row.response === "no-response" && row.holdReason === "no-response"
+      && row.txHash === null && row.userOpHash == null && row.returnedOrderId === null && row.disposition == null && bankrWitnesses(row).length === 0
+      && row.side === "sell" && lower(row.fromToken ?? "") === lower(pinned.stock) && lower(row.toToken ?? "") === lower(BASE_USDC)
+      && row.claimedAt !== null && row.anchorBlock != null && typeof end === "number" && end >= row.claimedAt
+      && answer?.["status"] === 400 && answer["error"] === "slippage_exceeded";
+    if (!shape) throw new Error("AGENTIC_EXCEPTION_SHAPE");
+    let discovery = "not-run";
+    const candidate = await chain.portfolioBuyCandidate?.(row.walletAddress, BigInt(row.anchorBlock!), row.claimedAt!, end as number, reason => { discovery = reason; }, row.fromToken!);
+    const header = await chain.block?.();
+    const stockBalance = await chain.balance(row.walletAddress, row.fromToken!);
+    const checks = { noOperationInWindow: candidate === null && discovery === "no-wallet-operation-in-window", discovery,
+      stockBalance: stockBalance.toString(), stockBalanceUnchanged: stockBalance === pinned.stockBalance,
+      finalizedBlock: header === undefined ? null : { number: header.number.toString(), hash: header.hash } };
+    const ok = checks.noOperationInWindow && checks.stockBalanceUnchanged && checks.finalizedBlock !== null;
+    if (!apply) return { orderKey, agentId: row.agentId, wallet: row.walletAddress, fromToken: row.fromToken, amountAtomic: row.amountAtomic,
+      claimedAt: row.claimedAt, answerAt: end, anchorBlock: row.anchorBlock, answer: { status: answer?.["status"], error: answer?.["error"] }, checks, eligible: ok, live: false };
+    if (!ok) throw new Error("AGENTIC_EXCEPTION_EVIDENCE");
+    const code = "operator-slippage-refused-once";
+    if (await bankrJournalStep(journal, row, { rollback: code }, await store.now()) === "conflict") throw new Error("AGENTIC_DISPOSITION_CONFLICT");
+    const done = await store.patchOrder(row, { outcome: "rolled-back", holdReason: null,
+      evidence: { ...prior, code, noOperation: { ...checks, ruling: "2026-12-05", recordedAtMs: await store.now() } } }, { hold: null });
+    if (done === null) throw new Error("AGENTIC_DISPOSITION_CONFLICT");
+    const after = await store.getOrder(orderKey);
+    return { order: orderKey, disposition: code, outcome: after?.outcome ?? null, holdReason: after?.holdReason ?? null, checks };
+  } finally { await store.releaseFence(fence); }
+}
+
+/**
  * Operator ruling of 2026-12-03 ("Ngoại lệ 1 lần"): ONE manual commit of ONE held Auto DCA level buy, an exception to D20 for
  * this swap only. Bankr answered the swap HTTP 504 after 30 s (S3), so the order holds no hash, yet the swap landed 29 s later
  * (the pinned transaction and user operation). The commit is allowed only when, at the common finalized head: the order sits
