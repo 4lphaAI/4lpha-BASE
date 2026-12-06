@@ -410,6 +410,26 @@ async function prepare(deps: LpDeps, row: AgenticWallet, run: AgenticLpRun, stat
     : persistPlan({ kind: "mint", range, amounts, minimum, deadline });
 }
 
+/** LP-SAMPLING-SPEC 2.14: the first failed check of a send-time revalidation, or null when the plan is still sendable. */
+async function stillSendableWhy(deps: LpDeps, row: AgenticWallet, run: AgenticLpRun, state: LpState, now: number): Promise<string | null> {
+  const { plan, anchor } = run.step!, op = run.operation!;
+  const { tick } = state.market;
+  if (state.head.number < BigInt(anchor.number)) return "head-behind-anchor";
+  if ((await deps.chain.headerByNumber(BigInt(anchor.number)))?.hash !== anchor.hash) return "anchor-replaced";
+  if (op.kind !== "close" && !lpFreshHead(state.head, now)) return `stale-head-${Math.round((now - Number(state.head.timestamp) * 1_000) / 1_000)}s`;
+  if (op.kind !== "close" && !lpMarketEligible(state)) return "market-ineligible";
+  if (await stillSendable(deps, row, run, state, now)) return null;
+  if (plan.kind !== "mint" && plan.kind !== "increase") return plan.kind;
+  const assets = raw(op.assets), amounts = raw(plan.amounts), { tickLower, tickUpper } = plan.range;
+  if (!includes(state.balance, assets)) return "balance";
+  const eligibleRange = op.side === "above" ? tick < tickLower : op.side === "below" ? tick >= tickUpper : tick > tickLower && tick < tickUpper;
+  if (!eligibleRange) return "range";
+  if (state.head.timestamp + 5n >= BigInt(plan.deadline)) return `deadline-${state.head.timestamp + 90n - BigInt(plan.deadline)}s`;
+  if (!includes(assets, amounts)) return "amounts";
+  if (!includes(state.allowance, amounts)) return "allowance";
+  return "minimum";
+}
+
 async function stillSendable(deps: LpDeps, row: AgenticWallet, run: AgenticLpRun, state: LpState, now: number): Promise<boolean> {
   const { plan, anchor } = run.step!, op = run.operation!, position = run.position;
   const { tick, sqrtPriceX96 } = state.market, s = row.hireParams!.settings;
@@ -488,10 +508,11 @@ async function send(deps: LpDeps, row: AgenticWallet, fence: AgenticFence, run: 
     if (run.operation?.kind === "rotate" && plan.kind === "withdraw") {
       refreshReadyBreach(run, state, row.hireParams!.settings.lpArMode === "swapless" ? "swapless" : "swapped");
     }
-    const valid = await stillSendable(deps, row, run, state, now).catch(() => false);
-    if (!valid) {
-      noteLpBreach(run.agentId, `send-refused ${plan.kind}`);
-      recordLpEvent(run, { atMs: now, kind: `${run.operation?.kind ?? "lp"}-${plan.kind}`, outcome: "send-refused", reason: "checks-before-send", hash: null });
+    // LP-SAMPLING-SPEC 2.14: the refusal names its first failed check (a thrown check names its error, URLs removed).
+    const why = await stillSendableWhy(deps, row, run, state, now).catch((error: unknown) => `threw ${lpLogReason(error)}`.slice(0, 60));
+    if (why !== null) {
+      noteLpBreach(run.agentId, `send-refused ${plan.kind} ${why}`);
+      recordLpEvent(run, { atMs: now, kind: `${run.operation?.kind ?? "lp"}-${plan.kind}`, outcome: "send-refused", reason: `checks-before-send.${why}`.replace(/[^A-Za-z0-9_.-]+/gu, "_").slice(0, 60), hash: null });
       run.step = null; await update(previous); return;
     }
     if (ending && plan.kind === "withdraw" && latest.timestamp >= BigInt(plan.deadline) - 5n) {
