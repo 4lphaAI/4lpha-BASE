@@ -483,15 +483,6 @@ async function send(deps: LpDeps, row: AgenticWallet, fence: AgenticFence, run: 
     // for every other step, so the plan is still revalidated against state read after the grant. Fees only grow, so the
     // amounts and checkpoint of the earlier read stand. Read after the grant, a withdraw's grant had always expired.
     const feeRead = plan.kind === "collect" || plan.kind === "withdraw" ? await getState(deps, run, ending, true) : null;
-    // The dispatch write needs at least 105 s of fence lease: renew it after the slow read, then take the grant.
-    if (!deps.canClaim() || await deps.store.renewFence(fence) === null) return;
-    const startedAt = performance.now(), grant = await deps.store.grantBankrWriteSlot();
-    if (grant === null) return;
-    const fresh = await getState(deps, run, ending, false);
-    const state: LpState = feeRead === null ? fresh
-      : { ...fresh, fees: feeRead.fees, ...(feeRead.feeHistoryCheckpoint === undefined ? {} : { feeHistoryCheckpoint: feeRead.feeHistoryCheckpoint }) };
-    const latest = ending ? await deps.chain.header("latest") : state.head;
-    const witness = await checkWitnesses(deps.chain, run, latest);
     const update = async (before: AgenticLpRun, sendGrant?: number, disposition?: "not-sent") => {
       run.version = before.version + 1;
       if (await deps.store.putLpRun(row, fence, before, run, sendGrant, disposition)) return true;
@@ -502,8 +493,20 @@ async function send(deps: LpDeps, row: AgenticWallet, fence: AgenticFence, run: 
       return current !== null && current.version !== row.version && current.agentId === row.agentId
         && deps.store.putLpRun(current, fence, before, run, undefined, disposition);
     };
+    // LP-SAMPLING-SPEC 2.15: the witnesses of earlier provisional steps are checked BEFORE the grant. While they wait for
+    // finality each one costs a two-RPC header read; after the grant those reads pushed the dispatch write past the 5 s grant,
+    // the store refused it with no trace, and every step after a provisional one waited about 20 minutes for finality.
+    const witness = await checkWitnesses(deps.chain, run, await deps.chain.header("latest"));
     if (witness === "reorg") { run.hold = "reorg"; await update(previous); return; }
     if (witness === "wait" || ending && witness === "pending") return;
+    // The dispatch write needs at least 105 s of fence lease: renew it after the slow reads, then take the grant.
+    if (!deps.canClaim() || await deps.store.renewFence(fence) === null) return;
+    const startedAt = performance.now(), grant = await deps.store.grantBankrWriteSlot();
+    if (grant === null) return;
+    const fresh = await getState(deps, run, ending, false);
+    const state: LpState = feeRead === null ? fresh
+      : { ...fresh, fees: feeRead.fees, ...(feeRead.feeHistoryCheckpoint === undefined ? {} : { feeHistoryCheckpoint: feeRead.feeHistoryCheckpoint }) };
+    const latest = ending ? await deps.chain.header("latest") : state.head;
     const now = await deps.store.now();
     if (run.operation?.kind === "rotate" && plan.kind === "withdraw") {
       refreshReadyBreach(run, state, row.hireParams!.settings.lpArMode === "swapless" ? "swapless" : "swapped");
@@ -524,11 +527,23 @@ async function send(deps: LpDeps, row: AgenticWallet, fence: AgenticFence, run: 
     step.anchor = lpWireAnchor(state.head);
     if (plan.kind === "withdraw") step.feeProven = state.feeHistoryCheckpoint !== undefined;
     if (!deps.canClaim()) return;
+    // LP-SAMPLING-SPEC 2.15: past the grant the store refuses the dispatch write. Say so and prepare again from fresh state,
+    // instead of leaving the plan prepared to be resent until its deadline.
+    // The store judges the grant on the database clock (grant >= clock - BANKR_WRITE_GRANT_EXPIRY_MS), so this does too.
+    const grantMs = await deps.store.now() - grant;
+    if (grantMs > BANKR_WRITE_GRANT_EXPIRY_MS) {
+      noteLpBreach(run.agentId, `grant-expired ${plan.kind} ${grantMs}ms`);
+      const kind = `${run.operation?.kind ?? "lp"}-${plan.kind}`, last = run.events?.at(-1);
+      if (last?.kind !== kind || last.outcome !== "send-refused" || !last.reason.startsWith("grant-expired")) {
+        recordLpEvent(run, { atMs: now, kind, outcome: "send-refused", reason: `grant-expired-${grantMs}ms`, hash: null });
+      }
+      run.step = null; await update(previous); return;
+    }
     step.status = "dispatched"; step.claimant = fence.holder; step.fenceToken = fence.token;
     run.refusal = null;
     const charged = run.operation?.kind === "rotate" && plan.kind === "withdraw" || run.operation?.kind === "compound" && plan.kind === "collect";
     if (charged) run.exits = [...run.exits.filter(t => t > now - 86_400_000), now];
-    if (!await update(previous, grant)) return;
+    if (!await update(previous, grant)) { noteLpBreach(run.agentId, `dispatch-write-refused ${plan.kind}`); return; }
     const sent = structuredClone(run);
     if (!deps.canClaim() || performance.now() - startedAt > BANKR_WRITE_GRANT_EXPIRY_MS) {
       run.step = null;
