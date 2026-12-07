@@ -148,7 +148,7 @@ export function BaseLendingGuardedAccount({ onPreview }: { onPreview(preview: Le
       {address !== undefined && !belongs ? <Button variant="ghost" onClick={() => edit(address)}>Use connected address</Button> : null}
       <Button variant="secondary" disabled={!lendingAddress(text) || busy} onClick={() => void check()}>Check account</Button>
     </div>
-    <p>Wallet A holds the loan and collateral. A separate Bankr wallet (wallet B) funds the guard.</p>
+    <p>Wallet A holds the loan and collateral on AAVE. A separate Bankr wallet (wallet B) funds the guard.</p>
     {preview !== null ? <>
       <dl style={{ display: "grid", gridTemplateColumns: "max-content 1fr", gap: "6px 14px" }}>
         <dt>Collateral</dt><dd>{preview.collaterals.length === 0 ? "None supported" : preview.collaterals.map(asset => `${formatUnits(BigInt(asset.amountRaw), asset.decimals)} ${asset.symbol}`).join(" · ")}</dd>

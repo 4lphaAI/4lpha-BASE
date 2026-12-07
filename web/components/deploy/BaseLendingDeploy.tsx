@@ -3,7 +3,7 @@
 import * as React from "react";
 import { Button } from "@/design-system";
 import { agenticEnabled } from "@/lib/agentic";
-import { baseLendingSettings, LENDING_NOTE, type LendingPreview } from "@/lib/agenticLending";
+import { baseLendingSettings, type LendingPreview } from "@/lib/agenticLending";
 import { AgenticDeployModal } from "./HireAgenticTradeDeploy";
 
 export function BaseLendingDeploy({ go, preview, capital, name, trigger, target, liquidPercent, maxRepay, cooldown, rescueCount, initialTerm }: {
@@ -17,10 +17,7 @@ export function BaseLendingDeploy({ go, preview, capital, name, trigger, target,
   React.useEffect(() => { setOpen(false); }, [borrower]);
   if (!agenticEnabled) return null;
   return <div className="fl-deploy-actions" style={{ display: "grid", gap: 12, marginTop: 26, paddingTop: 20, borderTop: "1px solid var(--line-1)" }}>
-    <p>Lending market · Aave V4 Equities on Base</p>
-    <p>Repay from · Liquid USDC and USDC withdrawn from the Equities vault</p>
-    <p>{LENDING_NOTE} A stock price gap or a competing liquidation can happen before the guard repays.</p>
-    {reason === null ? null : <p role="status">{reason}</p>}
+    {preview?.supported && reason !== null ? <p role="status">{reason}</p> : null}
     <div><Button variant="primary" size="lg" disabled={settings === null} onClick={() => setOpen(true)}>Deploy Health Guard</Button></div>
     {open && settings !== null ? <AgenticDeployModal key={borrower} settings={settings} lendingPreview={preview} go={go} label="Health Guard" color="var(--cat-health)" initialTerm={initialTerm}
       onClose={() => setOpen(false)} /> : null}

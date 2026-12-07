@@ -340,7 +340,7 @@ const CONFIG = {
   health: [
     { title: "Agent", fields: [
       { k: "agentName", label: "Agent name", type: "text", v: "Lending Agent 01" },
-      { k: "capital", label: "Total capital", type: "stepper", v: "0.05", step: 0.01, min: 0.01, suffix: "BNB" },
+      { k: "capital", label: "Total capital", type: "stepper", v: BASE_LENDING_DEPLOY_ENABLED ? "10" : "0.05", step: 0.01, min: 0.01, suffix: "BNB" },
     ] },
     { title: "Guarded account", fields: [
       { k: "guarded", type: "hidden", v: null },
@@ -2350,13 +2350,15 @@ function LegacyDeployAgentScreen({ kind, go }) {
   const sections = sectionsFor(id, preset, mode, values);
   const primary = sections.filter((s) => !s.adv).map(s => !baseLending ? s : ({ ...s, fields: s.fields.map(f => ({ lendingLabel: true, ...(f.k === "capital"
     ? { ...f, suffix: "USDC", step: 1, min: 0.000001, preciseStep: true }
-    : f.k === "reservePct" ? { ...f, label: "Reserve kept liquid in USDC", hint: "The rest is supplied to the Aave Equities USDC vault." }
-    : f.k === "rescueCount" ? { ...f, hint: "Sets the ETH gas reserve. Repayments use the USDC reserve." } : f) })) }));
+    : f.k === "trigger" ? { ...f, type: "stepper", step: 0.05, min: 1.05, max: 3, preciseStep: true }
+    : f.k === "target" ? { ...f, type: "stepper", step: 0.05, min: 1.10, preciseStep: true }
+    : f.k === "reservePct" ? { ...f, label: "Reserve kept liquid in USDC", hint: null, tooltip: "The rest is supplied to the Aave Equities USDC vault." }
+    : f.k === "rescueCount" ? { ...f, hint: null, tooltip: "Sets the ETH gas reserve. Repayments use the USDC reserve." } : f) })) }));
   const advanced = sections.filter((s) => s.adv);
   // Per-field overrides the CONFIG table cannot carry, because they depend on
   // live chain facts. Today: the grid's capital floor.
   const fieldOverrides = React.useMemo(() => {
-    if (id === "health") return { maxRepay: { hint: repaySuggestion === null
+    if (id === "health") return { maxRepay: { [baseLending ? "tooltip" : "hint"]: repaySuggestion === null
       ? `Suggested from supported debt and Total capital once ${baseLending ? "wallet A has been checked" : "account data and BNB price are available"}. You can enter your own amount.`
       : `Suggested $${repaySuggestion} from supported debt and Total capital. You can edit this amount.` } };
     // Schedule buy is the one non-ai TradFi mode with a derived, value-dependent
