@@ -18,6 +18,7 @@ import { agenticDeployedWallets, agenticEnabled, agenticGridEnabled } from "@/li
 import { BASE_LENDING_DEPLOY_ENABLED, BASE_LP_DEPLOY_ENABLED } from "@/lib/baseCatalogueIds";
 import { AGENTS } from "@/lib/baseCatalogue";
 import { SigmaPet } from "@/components/SigmaPet";
+import { WallpaperProvider } from "@/components/wallpaper/Wallpaper";
 
 /** UI-PORT-SPEC 7.1: the owner page's address, the same pattern the proxy allows for `/agentic/` and `/account/`. */
 const OWNER_PAGE = /^\/account\/0x[0-9a-fA-F]{40}$/u;
@@ -79,11 +80,13 @@ export function KitApp() {
   else screen = <BaseNotOpenNotice go={go} />;
 
   return (
-    <div className="fl-page">
-      <KitHeader route={route} go={go} search={search} onSearchChange={setSearch} />
-      {screen}
-      {/* Decoration only: the pet reads no state and calls nothing. */}
-      <SigmaPet route={route} />
-    </div>
+    <WallpaperProvider>
+      <div className="fl-page">
+        <KitHeader route={route} go={go} search={search} onSearchChange={setSearch} />
+        {screen}
+        {/* Decoration only: the pet reads no state and calls nothing. */}
+        <SigmaPet route={route} />
+      </div>
+    </WallpaperProvider>
   );
 }

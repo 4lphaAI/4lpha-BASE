@@ -9,6 +9,7 @@ import { Button, Icon, Input, PROTOCOL_LOGOS } from "@/design-system";
 import { RESOURCES } from "@/lib/design-resources";
 import { TUTORIAL_PLAYLIST } from "@/lib/tutorials";
 import { BASE_CHAIN_ID } from "@/lib/baseStocks";
+import { WallpaperButton } from "@/components/wallpaper/Wallpaper";
 
 /** UI-PORT-SPEC 8: the network chip's mark, the Base square (`public/design/protocols/base.svg`). */
 const BASE_MARK = PROTOCOL_LOGOS.base;
@@ -104,7 +105,7 @@ function KitHeader({ route, go, search, onSearchChange }: {
             the menu lists exactly one option, plus the external link to the
             other edition. UI-PORT-SPEC 8: the Base square mark in the place of
             the BSC chain logo. */}
-        <span style={{ position: "relative" }}>
+        <span className="fl-header-network" style={{ position: "relative" }}>
           <button type="button" aria-haspopup="listbox" aria-expanded={netOpen} onClick={() => setNetOpen(!netOpen)} className="fl-netbtn">
             <img src={BASE_MARK} alt="" style={{ width: 16, height: 16, flex: "0 0 auto" }} />
             <span>BASE</span>
@@ -125,8 +126,9 @@ function KitHeader({ route, go, search, onSearchChange }: {
             </ul>
           )}
         </span>
+        <WallpaperButton />
         {/* The design's markup; the state behind it is wagmi's, with no balance hook (X03). */}
-        <WalletControl />
+        <span className="fl-header-wallet"><WalletControl /></span>
       </div>
     </header>
   );

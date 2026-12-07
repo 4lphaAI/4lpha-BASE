@@ -1,0 +1,43 @@
+.wallpaper-shell { min-height:calc(100dvh / var(--app-zoom,1)); isolation:isolate }
+.wallpaper-backdrop { position:fixed; inset:0; z-index:-1; pointer-events:none; background-size:cover; background-position:center }
+.wallpaper-shell[data-wallpaper] .fl-page { background-color:transparent!important; --surface-card:rgb(27 33 39 / 78%); --surface-card-hover:rgb(36 44 50 / 88%) }
+.wallpaper-trigger { flex:none }
+html:has(.wallpaper-dialog[open]) { overflow:hidden }
+.wallpaper-dialog { --picker-gap:24px; --picker-height:calc(100dvh / var(--app-zoom,1) - 2 * var(--picker-gap)); padding:0; width:min(768px,calc(100vw / var(--app-zoom,1) - 2 * var(--picker-gap))); max-width:none; max-height:var(--picker-height); margin:auto; color:var(--ink-1); background:var(--void); border:1px solid var(--line-2); border-radius:14px; box-shadow:0 20px 75px rgb(0 0 0 / 45%); overflow:hidden; font-family:var(--font-sans) }
+.wallpaper-dialog::backdrop { background:rgb(7 11 15 / 35%) }
+.wallpaper-picker { display:flex; flex-direction:column; max-height:calc(var(--picker-height) - 2px) }
+.wallpaper-picker header,.wallpaper-picker footer { display:flex; align-items:center; gap:10px; padding:14px 20px; flex:none }
+.wallpaper-picker header { justify-content:space-between; border-bottom:1px solid var(--line-1) }
+.wallpaper-picker h2 { font-size:20px; margin:0 }
+.wallpaper-options { padding:18px 20px; overflow:auto; overscroll-behavior:contain }
+.wallpaper-options h3 { margin:20px 0 10px; color:var(--ink-2); font-size:13px; font-weight:600 }
+.wallpaper-grid { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px }
+.wallpaper-option,.wallpaper-upload { position:relative; min-width:0; aspect-ratio:16/9; border:1px solid var(--line-2); border-radius:8px; background:var(--raised); padding:0; overflow:hidden; cursor:pointer; color:var(--ink-1); font:inherit }
+.wallpaper-option img,.wallpaper-default-swatch { display:block;width:100%;height:100%;object-fit:cover }
+.wallpaper-default-swatch { background:linear-gradient(135deg,#22292e,#15191d) }
+.wallpaper-option-label { position:absolute; inset:auto 0 0; padding:18px 9px 8px; background:linear-gradient(transparent,rgb(0 0 0 / 80%)); color:white; text-align:left; font-size:12px; font-weight:600 }
+.wallpaper-option[aria-pressed=true] { outline:2px solid var(--brand); outline-offset:-2px }
+.wallpaper-check { position:absolute;top:6px;right:6px;width:21px;height:21px;border-radius:50%;background:var(--brand);color:#152110;display:grid;place-items:center;font-weight:700;font-size:13px }
+.wallpaper-upload { display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;border-style:dashed }
+.wallpaper-upload strong { font-size:13px }
+.wallpaper-upload small { color:var(--ink-2);font-size:11px;line-height:1.35 }
+.wallpaper-picker button:focus-visible { outline:2px solid var(--ink-1);outline-offset:2px }
+.wallpaper-picker footer { justify-content:flex-end;border-top:1px solid var(--line-1) }
+.wallpaper-picker footer [role=status] { margin-right:auto; font-size:12px;color:var(--ink-2) }
+@media(max-width:600px){
+  .wallpaper-dialog {--picker-gap:8px}
+  .wallpaper-options,.wallpaper-picker header,.wallpaper-picker footer {padding:12px}
+  .wallpaper-grid {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .wallpaper-personal .wallpaper-option,.wallpaper-upload {min-height:85px}
+}
+@media(max-width:760px){
+  .wallpaper-shell .wallpaper-trigger { width:44px;height:44px }
+}
+@media(max-width:980px){
+  .wallpaper-shell .fl-header { grid-template-columns:auto minmax(0,1fr) auto; grid-template-areas:"brand network wallet" "search search search" "nav nav nav"; column-gap:8px }
+  .wallpaper-shell .fl-header-actions { display:contents!important }
+  .wallpaper-shell .fl-header-network { grid-area:network;justify-self:end }
+  .wallpaper-shell .fl-header-wallet { grid-area:wallet }
+  .wallpaper-shell .fl-header-search { box-sizing:border-box; padding-right:52px }
+  .wallpaper-shell .wallpaper-trigger { grid-area:search; justify-self:end; align-self:center; z-index:1 }
+}
