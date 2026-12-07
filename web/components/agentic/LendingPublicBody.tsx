@@ -10,9 +10,10 @@
  * the plane does not report renders "Unavailable", nothing is invented.
  */
 import * as React from "react";
-import { formatUnits } from "viem";
-import { ActivityRow, Button, Icon, MetricTile, StatusBadge } from "@/design-system";
-import { lendingReason, type LendingPublicView } from "@/lib/agenticLending";
+import { createPublicClient, formatUnits, http, parseAbi } from "viem";
+import { base } from "viem/chains";
+import { ActivityRow, Button, Icon, MetricTile, SegmentedToggle, StatusBadge } from "@/design-system";
+import { LENDING_SPOKE, lendingReason, type LendingPublicView } from "@/lib/agenticLending";
 import { BASE_STOCK_ICONS } from "@/lib/baseStockIcons";
 import { TokenIcon } from "@/components/TokenIcon";
 
@@ -37,6 +38,64 @@ const phaseStatus: Record<LendingPublicView["phase"], string> = {
   "awaiting-placement": "paused", arming: "pending", armed: "live", rescuing: "warning",
   held: "warning", retiring: "pending", "partially-retired": "warning", closed: "paused",
 };
+
+/* -------------------------------------------------------------------------- */
+/* Indicative rates, read from Aave on Base (display only)                    */
+/* -------------------------------------------------------------------------- */
+
+// Aave V4 Hub of the Equities market and its USDC asset (the vault's `assetId()`, reserve 7 on the Spoke).
+const AAVE_HUB = "0xa4d5947Eb727A052bae69C593FfC84247EC9864E";
+const AAVE_USDC_ASSET = 7n;
+const RAY = 10n ** 27n;
+const RATE_ABI = parseAbi([
+  "function getAssetDrawnRate(uint256) view returns (uint256)",
+  "function getAssetTotalOwed(uint256) view returns (uint256)",
+  "function getAddedAssets(uint256) view returns (uint256)",
+  "function getAssetConfig(uint256) view returns (address,uint16,address,address)",
+  "function getUserAccountData(address) view returns (uint256,uint256,uint256,uint256,uint256,uint256,uint256)",
+]);
+const makeRateClient = () => createPublicClient({ chain: base, transport: http("https://mainnet.base.org") });
+let rateClient: ReturnType<typeof makeRateClient> | null = null;
+
+/** Yearly rates as fractions, and wallet A's collateral value in USD. */
+type AaveRates = { readonly supply: number; readonly borrow: number; readonly collateralUsd: number };
+
+/**
+ * The borrow rate is the Hub's drawn rate for USDC raised by wallet A's risk premium; the supply rate
+ * is that drawn rate times utilization (owed over added) less the Hub's liquidity fee. Both are
+ * indicative (LENDING-SPEC: "APY, if sourced, is indicative only") and never enter any money rule.
+ */
+function useAaveRates(borrower: `0x${string}`): AaveRates | null {
+  const [rates, setRates] = React.useState<AaveRates | null>(null);
+  React.useEffect(() => {
+    let alive = true;
+    rateClient ??= makeRateClient();
+    const client = rateClient;
+    const load = async () => {
+      try {
+        const [rate, owed, added, config, account] = await client.multicall({ allowFailure: false, contracts: [
+          { address: AAVE_HUB, abi: RATE_ABI, functionName: "getAssetDrawnRate", args: [AAVE_USDC_ASSET] },
+          { address: AAVE_HUB, abi: RATE_ABI, functionName: "getAssetTotalOwed", args: [AAVE_USDC_ASSET] },
+          { address: AAVE_HUB, abi: RATE_ABI, functionName: "getAddedAssets", args: [AAVE_USDC_ASSET] },
+          { address: AAVE_HUB, abi: RATE_ABI, functionName: "getAssetConfig", args: [AAVE_USDC_ASSET] },
+          { address: LENDING_SPOKE, abi: RATE_ABI, functionName: "getUserAccountData", args: [borrower] },
+        ] });
+        const fraction = (ray: bigint) => Number((ray * 1_000_000n) / RAY) / 1_000_000;
+        const borrowRay = (rate * (10_000n + account[0])) / 10_000n;
+        const supplyRay = added === 0n ? 0n : (rate * owed / added) * (10_000n - BigInt(config[1])) / 10_000n;
+        if (alive) setRates({ supply: fraction(supplyRay), borrow: fraction(borrowRay), collateralUsd: Number(account[3] / 10n ** 20n) / 1_000_000 });
+      } catch {
+        if (alive) setRates(null);
+      }
+    };
+    void load();
+    const timer = setInterval(() => void load(), 60_000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [borrower]);
+  return rates;
+}
+
+const percent = (value: number | null) => value === null ? "Unavailable" : `${value >= 0 ? "" : "-"}${Math.abs(value * 100).toFixed(2)}%`;
 
 /* -------------------------------------------------------------------------- */
 /* The BSC page's shell                                                       */
@@ -146,14 +205,23 @@ function HealthScale({ nowHf, trigger, target, triggerText, targetText }: {
   </div>;
 }
 
-function HealthPanel({ lending }: { readonly lending: LendingPublicView }) {
+function HealthPanel({ lending, rates }: { readonly lending: LendingPublicView; readonly rates: AaveRates | null }) {
   const nowHf = hfNumber(lending.healthFactor);
   const trigger = hfNumber(lending.settings.triggerHf) ?? 0, target = hfNumber(lending.settings.targetHf) ?? 0;
-  const facts: readonly (readonly [string, string])[] = [
-    ["USDC debt", stable(lending.debtUsdcRaw)],
-    ["Liquid reserve", stable(lending.availableCashUsdcRaw)],
-    ["In Aave vault", stable(lending.markedAssetsUsdcRaw)],
-    ["Withdrawable now", stable(lending.withdrawableAssetsUsdcRaw)],
+  // Supply interest of wallet B's vault shares minus wallet A's borrow cost, over everything supplied (A's collateral plus B's vault value), as the BSC strip.
+  const vault = Number(formatUnits(BigInt(lending.markedAssetsUsdcRaw ?? lending.suppliedPrincipalUsdcRaw), 6));
+  const debt = lending.debtUsdcRaw === undefined ? null : Number(formatUnits(BigInt(lending.debtUsdcRaw), 6));
+  const yearly = rates === null || debt === null ? null : vault * rates.supply - debt * rates.borrow;
+  const supplied = rates === null ? 0 : rates.collateralUsd + vault;
+  const net = yearly === null || supplied <= 0 ? null : yearly / supplied;
+  const daily = yearly === null ? null : yearly / 365;
+  const facts: readonly (readonly [string, string, string, string?])[] = [
+    ["Net APR", percent(net), "Supply interest of the reserve minus wallet A's borrow cost, over everything supplied (wallet A's collateral plus the reserve in the Aave vault). Indicative, at today's rates.",
+      net === null ? undefined : net < 0 ? "var(--loss)" : "var(--profit)"],
+    ["Daily earning", daily === null ? "Unavailable" : Math.abs(daily) < 0.0001 ? "<0.0001 USDC" : `${daily > 0 ? "+" : ""}${daily.toFixed(4)} USDC`,
+      "Net interest per day at today's rates: the reserve's vault yield minus wallet A's USDC borrow cost."],
+    ["Supply APR", percent(rates?.supply ?? null), "Aave Equities USDC: the Hub's drawn rate times utilization, less the Hub's liquidity fee. Earned by the reserve in the vault."],
+    ["Borrow APR", percent(rates?.borrow ?? null), "Aave Equities USDC drawn rate, plus wallet A's risk premium. Paid on wallet A's USDC debt."],
   ];
   return <Panel fill title="Health factor" testId="lending-health-panel" right={<>
     <span style={{ font: "var(--weight-medium) var(--text-3xl)/1 var(--font-mono)", color: nowHf === null ? "var(--text-subtle)" : nowHf < trigger ? "var(--warn)" : "var(--profit)" }}>{health(lending.healthFactor)}</span>
@@ -161,9 +229,11 @@ function HealthPanel({ lending }: { readonly lending: LendingPublicView }) {
   </>}>
     <HealthScale nowHf={nowHf} trigger={trigger} target={target} triggerText={threshold(lending.settings.triggerHf)} targetText={threshold(lending.settings.targetHf)} />
     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", borderTop: "1px solid var(--line-1)", background: "var(--surface-sunken)", marginTop: "auto" }}>
-      {facts.map(([name, value], index) => <span key={name} style={{ display: "grid", gap: 9, alignContent: "start", justifyItems: "center", textAlign: "center", padding: 16, borderRight: index < facts.length - 1 ? "1px solid var(--line-1)" : "none" }}>
-        <span style={label}>{name}</span>
-        <span style={{ font: "var(--weight-medium) var(--text-lg)/1.1 var(--font-mono)", color: value === "Unavailable" ? "var(--text-subtle)" : "var(--ink-1)" }}>{value}</span>
+      {facts.map(([name, value, help, color], index) => <span key={name} style={{ display: "grid", gap: 9, alignContent: "start", justifyItems: "center", textAlign: "center", padding: 16, borderRight: index < facts.length - 1 ? "1px solid var(--line-1)" : "none" }}>
+        <span style={{ ...label, display: "flex", alignItems: "center", gap: 6 }}>{name}
+          <span title={help} style={{ display: "inline-flex", color: "var(--text-subtle)", cursor: "help" }}><Icon name="info" size={13} /></span>
+        </span>
+        <span style={{ font: "var(--weight-medium) var(--text-xl)/1.1 var(--font-mono)", color: value === "Unavailable" ? "var(--text-subtle)" : color ?? "var(--ink-1)" }}>{value}</span>
       </span>)}
     </div>
   </Panel>;
@@ -181,7 +251,6 @@ function ReservePanel({ lending }: { readonly lending: LendingPublicView }) {
     ["Liquid in wallet B", stable(lending.cashUsdcRaw), "USDC kept ready for the next repay"],
     [<>Supplied to Aave <img src="/design/protocols/aave.png" alt="Aave" width={14} height={14} style={{ marginLeft: 6, verticalAlign: "middle", objectFit: "contain" }} /></>,
       stable(lending.suppliedPrincipalUsdcRaw), "Equities USDC vault · earns while it waits"],
-    ["Verified gas spent", `${formatUnits(BigInt(lending.gasSpentWei), 18)} ETH`, lending.unknownGasReceipts === 0 ? "paid in ETH by wallet B" : "Some gas receipts are unavailable"],
   ];
   return <Panel fill title="Rescue reserve" testId="lending-reserve-panel" right={<span style={mono}>{short(lending.wallet.toLowerCase())} · WALLET B</span>}>
     <div style={{ padding: 16, display: "grid", gap: 14, alignContent: "start", height: "100%" }}>
@@ -296,7 +365,11 @@ function ActivityPanel({ lending }: { readonly lending: LendingPublicView }) {
 /* The page body                                                              */
 /* -------------------------------------------------------------------------- */
 
+type Tab = "Overview" | "Run log" | "Reserve";
+
 export function LendingPublicBody({ lending, refresh }: { lending: LendingPublicView; refresh(): void }) {
+  const [tab, setTab] = React.useState<Tab>("Overview");
+  const rates = useAaveRates(lending.borrower);
   const note = lendingReason(lending.reason);
   const conditions: Condition[] = [];
   if (lending.giverEnabled === false) conditions.push({ key: "giver", tone: "alarm", title: "Aave Giver disabled", body: "Aave Giver is disabled. Re-enable it from wallet A to allow rescues." });
@@ -312,49 +385,51 @@ export function LendingPublicBody({ lending, refresh }: { lending: LendingPublic
     </div>
 
     <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+      <SegmentedToggle options={["Overview", "Run log", "Reserve"]} value={tab} onChange={(next: Tab) => setTab(next)} />
       <StatusBadge pill status={phaseStatus[lending.phase]} label={phases[lending.phase]} />
-      <span style={mono}>{lending.observationAt === undefined ? "" : `Observed at block ${lending.observationBlock}`}</span>
+      {lending.pendingWitnesses === 0 ? null : <span style={mono}>{lending.pendingWitnesses} awaiting finality</span>}
       <span style={{ marginLeft: "auto" }}><Button variant="ghost" size="sm" icon={<Icon name="refresh" size={13} />} onClick={refresh}>Refresh</Button></span>
     </div>
 
-    <Conditions items={conditions} />
+    {tab === "Overview" ? <>
+      <Conditions items={conditions} />
+      <div className="fl-lending-split" style={{ display: "grid", gridTemplateColumns: "minmax(0,1.9fr) minmax(300px,1fr)", gap: 16, alignItems: "stretch" }}>
+        <HealthPanel lending={lending} rates={rates} />
+        <ReservePanel lending={lending} />
+      </div>
+      <PositionPanel lending={lending} />
+    </> : null}
 
-    <div className="fl-lending-split" style={{ display: "grid", gridTemplateColumns: "minmax(0,1.9fr) minmax(300px,1fr)", gap: 16, alignItems: "stretch" }}>
-      <HealthPanel lending={lending} />
-      <ReservePanel lending={lending} />
-    </div>
+    {tab === "Run log" ? <ActivityPanel lending={lending} /> : null}
 
-    <PositionPanel lending={lending} />
-
-    <Panel title="Guard rules" testId="lending-rules">
-      <Cells rows={[
-        ["Act below HF", threshold(lending.settings.triggerHf)],
-        ["Restore to HF", threshold(lending.settings.targetHf)],
-        ["Max repay per event", stable(lending.settings.maxRepayUsdcRaw)],
-        ["Cooldown", `${lending.settings.cooldownSeconds} seconds`],
-        ["Gas reserved for", `${lending.settings.rescueCount} rescue${lending.settings.rescueCount === 1 ? "" : "s"}`],
-        ["Funding address (wallet B)", lending.wallet],
-      ]} />
-    </Panel>
-
-    <Panel title="Repay reserve" label="Repay reserve" testId="lending-reserve-accounting" right={<span style={mono}>AAVE V4 EQUITIES</span>}>
-      <Cells min={180} rows={[
-        ["Total reserve budget", stable(lending.budgetUsdcRaw)],
-        ["Initial liquid split", `${lending.settings.liquidBps / 100}%`],
-        ["Tracked liquid USDC", stable(lending.cashUsdcRaw)],
-        ["Available liquid USDC", stable(lending.availableCashUsdcRaw)],
-        ["Supplied principal", stable(lending.suppliedPrincipalUsdcRaw)],
-        ["Remaining vault shares", `${lending.sharesRaw} raw units`],
-        ["Remaining cost basis", stable(lending.costBasisUsdcRaw)],
-        ["Value of remaining shares", stable(lending.markedAssetsUsdcRaw)],
-        ["Withdrawable now", stable(lending.withdrawableAssetsUsdcRaw)],
-        ["Realized yield", signed(lending.realizedYieldUsdcRaw)],
-        ["Actual debt repaid", stable(lending.repaidUsdcRaw)],
-        ["Actual reserve spent repaying", stable(lending.repaySpendUsdcRaw)],
-        ["Capital returned to wallet B", stable(lending.returnedUsdcRaw)],
-      ]} />
-    </Panel>
-
-    <ActivityPanel lending={lending} />
+    {tab === "Reserve" ? <>
+      <Panel title="Guard rules" testId="lending-rules">
+        <Cells rows={[
+          ["Act below HF", threshold(lending.settings.triggerHf)],
+          ["Restore to HF", threshold(lending.settings.targetHf)],
+          ["Max repay per event", stable(lending.settings.maxRepayUsdcRaw)],
+          ["Cooldown", `${lending.settings.cooldownSeconds} seconds`],
+          ["Gas reserved for", `${lending.settings.rescueCount} rescue${lending.settings.rescueCount === 1 ? "" : "s"}`],
+          ["Funding address (wallet B)", lending.wallet],
+        ]} />
+      </Panel>
+      <Panel title="Repay reserve" label="Repay reserve" testId="lending-reserve-accounting" right={<span style={mono}>AAVE V4 EQUITIES</span>}>
+        <Cells min={180} rows={[
+          ["Total reserve budget", stable(lending.budgetUsdcRaw)],
+          ["Initial liquid split", `${lending.settings.liquidBps / 100}%`],
+          ["Tracked liquid USDC", stable(lending.cashUsdcRaw)],
+          ["Available liquid USDC", stable(lending.availableCashUsdcRaw)],
+          ["Supplied principal", stable(lending.suppliedPrincipalUsdcRaw)],
+          ["Remaining vault shares", `${lending.sharesRaw} raw units`],
+          ["Remaining cost basis", stable(lending.costBasisUsdcRaw)],
+          ["Value of remaining shares", stable(lending.markedAssetsUsdcRaw)],
+          ["Withdrawable now", stable(lending.withdrawableAssetsUsdcRaw)],
+          ["Realized yield", signed(lending.realizedYieldUsdcRaw)],
+          ["Actual debt repaid", stable(lending.repaidUsdcRaw)],
+          ["Actual reserve spent repaying", stable(lending.repaySpendUsdcRaw)],
+          ["Capital returned to wallet B", stable(lending.returnedUsdcRaw)],
+        ]} />
+      </Panel>
+    </> : null}
   </div>;
 }
