@@ -8,7 +8,7 @@
 
 Pick a strategy, give 4lpha an API key of your own Bankr account, fund the wallet with USDC, and an agent buys, sells, rebalances or provides liquidity in Coinbase tokenized stocks (NVDAc, GOOGLc, MSFTc, TSLAc and more) around the clock on Base mainnet. Your computer does not need to stay on.
 
-[Live app](https://base.4lpha.tech) · [Deploy an agent](https://base.4lpha.tech/deploy/trading) · [Agents running now](#agents-running-now) · [On-chain proof](#on-chain-proof) · [BSC edition](https://4lpha.tech)
+[Live app](https://base.4lpha.tech) · [Deploy an agent](https://base.4lpha.tech/deploy/trading) · [Agents running now](#agents-running-now) · [On-chain proof](#on-chain-proof)
 
 <img src="web/public/design/protocols/base.png" alt="Base" height="28" /> &nbsp; <img src="web/public/design/protocols/bankr.png" alt="Bankr" height="28" /> &nbsp; <img src="web/public/design/protocols/usdc.png" alt="USDC" height="28" /> &nbsp; <img src="web/public/design/protocols/aerodrome.svg" alt="Aerodrome" height="28" /> &nbsp; <img src="web/public/design/protocols/aave.png" alt="Aave" height="28" />
 
@@ -29,7 +29,7 @@ Tokenized stocks put US equities on Base 24/7, but someone still has to decide w
 - **Agents trade only 11 pinned stocks**, chosen from our own quote scans of Bankr's routes, never a token outside that list.
 - **Seven agents:** Schedule buy, Auto DCA, AI Trade, Smart Portfolio, Grid, Custom LP and Lending Health Guard. Six of them are running live on mainnet today.
 
-4lpha Base is a port of the BSC product ([4lpha.tech](https://4lpha.tech)), in its own repository. The UI and the trading logic are carried over; the wallet layer is replaced by a Bankr adapter, and everything Base changes (6-decimal USDC, 8-decimal stocks, slow finality, smart-account wallets, Aerodrome and Aave V4) is handled below the strategies.
+Everything specific to Base (6-decimal USDC, 8-decimal stocks, slow finality, smart-account wallets, Aerodrome and Aave V4) is handled below the strategies, in the Bankr adapter, the Base chain reader and the receipt verifier.
 
 ---
 
@@ -240,23 +240,22 @@ flowchart TB
     W --> R
 ```
 
-What changed from the BSC edition, and why:
+What Base and Bankr ask of the design:
 
-| BSC original | Base edition |
+| Fact | How 4lpha handles it |
 |---|---|
-| Binance Agentic Wallet, driven through the `baw` CLI | Bankr Wallet API over HTTPS, a typed client in its place ([`src/agentic/bankr.ts`](src/agentic/bankr.ts)) |
-| QR pairing at hire | The user pastes an API key of their own Bankr account, stored encrypted |
-| bStocks with 18 decimals, USDT with 18 | B20 stocks with 8 decimals, USDC with 6. Above the chain reader, the receipt verifier and the Bankr adapter, every amount stays in 18-place units |
-| PancakeSwap, Binance RFQ | `POST /wallet/swap`, routed by Bankr; Grid and LP call Aerodrome Slipstream directly |
-| The wallet has no code and sends its own swaps | A Bankr wallet is an EIP-7702 account whose swaps are sent by Bankr's bundler, so the receipt verifier matches the wallet in the logs, not in `from` |
-| BSC finality in seconds | Base `finalized` trails by 14 to 20 minutes. The four trading modes record a fill at the `safe` head (15 to 88 seconds measured), check the block hash again once it is final, and halt the wallet if it changed. Grid and LP advance on verified `latest` with the same background check |
-| Stop by signing out in the Binance App | Stop by revoking the key or pausing the wallet at bankr.bot |
+| Bankr holds the wallet key | 4lpha talks to the Bankr Wallet API over HTTPS through one typed client ([`src/agentic/bankr.ts`](src/agentic/bankr.ts)). The user pastes an API key of their own Bankr account at hire, stored encrypted |
+| B20 stocks have 8 decimals, USDC has 6 | Only the chain reader, the receipt verifier and the Bankr adapter see raw units. Above them, every amount is kept in 18-place units for both tokens |
+| Swaps are routed by Bankr | Trading agents use `POST /wallet/swap`. Grid and LP call Aerodrome Slipstream directly through `POST /wallet/submit` |
+| A Bankr wallet is an EIP-7702 account whose swaps are sent by Bankr's bundler | The receipt verifier finds the wallet in the token transfers and the `UserOperationEvent`, never in the transaction's `from` |
+| Base `finalized` trails by 14 to 20 minutes | The four trading modes record a fill at the `safe` head (15 to 88 seconds measured), check the block hash again once it is final, and halt the wallet if it changed. Grid and LP advance on verified `latest` with the same background check |
+| The owner's hard stop lives at Bankr | Revoking the key or pausing the wallet at bankr.bot stops the agent; 4lpha ends the hire when it sees the key revoked |
 
-The rules carried over from BSC, unchanged:
+The rules every order follows:
 
 - **Every swap sends its own slippage and minimum.** The floor is fixed when the agent decides; at send the executor takes its own quote and refuses if the quoted output is below the floor. Bankr's default of 5 % slippage is never used.
 - **A swap with no clear answer is held, never re-sent.** A timeout does not mean a swap failed. The wallet stays blocked until the order's own result is found on chain and verified, by the worker or by the operator's `dispose` tool.
-- **Orders are attributed by Law 1:** the wallet is dedicated to 4lpha while an agent runs, and the owner accepts this at Deploy. An agent sells only what it bought itself.
+- **The wallet is dedicated to 4lpha while an agent runs,** and the owner accepts this at Deploy; orders are attributed on that basis. An agent sells only what it bought itself.
 - **A refusal is not retried in a loop.** A location-check refusal pauses the agent with a visible reason; a price refusal waits 5 minutes. Bankr allows about 10 writes a minute per IP, so all agents share one write queue.
 
 ---
@@ -292,8 +291,6 @@ The rules carried over from BSC, unchanged:
 | [`scripts/trade-worker.ts`](scripts/trade-worker.ts) | The trade worker's entry point |
 
 The published runtime repository carries only what the services need to build and run. The specs and runbooks of each phase (`docs/specs/`), the mainnet findings log (`FINDINGS.md`), the roadmap, the offline `node:test` suites (`test/`) and the operator's gate tool (`scripts/agentic-gate.ts`, with `status` and `dispose`) are kept in the development repository.
-
-Code copied from the BSC product that Base does not use (Altana, passkeys, EIP-7702 sessions, PancakeSwap, Venus, the quant plane, billing) is kept behind flags that default to off; no Base route reaches it.
 
 ---
 
