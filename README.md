@@ -8,7 +8,7 @@
 
 Pick a strategy, give 4lpha an API key of your own Bankr account, fund the wallet with USDC, and an agent buys, sells, rebalances or provides liquidity in Coinbase tokenized stocks (NVDAc, GOOGLc, MSFTc, TSLAc and more) around the clock on Base mainnet. Your computer does not need to stay on.
 
-[Live app](https://base.4lpha.tech) · [Deploy an agent](https://base.4lpha.tech/deploy/trading) · [Agents running now](#agents-running-now) · [On-chain proof](#on-chain-proof)
+[Live app](https://base.4lpha.tech) · [Deploy an agent](https://base.4lpha.tech/deploy/trading) · [Usage so far](#usage-so-far) · [Agents running now](#agents-running-now) · [On-chain proof](#on-chain-proof) · [Builder Code](#builder-code)
 
 <img src="web/public/design/protocols/base.png" alt="Base" height="28" /> &nbsp; <img src="web/public/design/protocols/bankr.png" alt="Bankr" height="28" /> &nbsp; <img src="web/public/design/protocols/usdc.png" alt="USDC" height="28" /> &nbsp; <img src="web/public/design/protocols/aerodrome.svg" alt="Aerodrome" height="28" /> &nbsp; <img src="web/public/design/protocols/aave.png" alt="Aave" height="28" />
 
@@ -32,6 +32,43 @@ Tokenized stocks put US equities on Base 24/7, but someone still has to decide w
 - **Seven agents:** Schedule buy, Auto DCA, AI Trade, Smart Portfolio, Grid, Custom LP and Lending Health Guard. Six of them are running live on mainnet today.
 
 Everything specific to Base (6-decimal USDC, 8-decimal stocks, slow finality, smart-account wallets, Aerodrome and Aave V4) is handled below the strategies, in the Bankr adapter, the Base chain reader and the receipt verifier.
+
+---
+
+## Usage so far
+
+Counted from Base mainnet on 2026-12-09, up to block 68,188,422 (14:54 UTC). Every transaction is listed with its action, its amounts and a Basescan link in [`metrics/onchain-ledger.csv`](metrics/onchain-ledger.csv), and the method is in [`METRICS.md`](METRICS.md). All 396 receipts and every swap amount were checked again against the chain: 395 transactions succeeded, and one Grid shift reverted; it is counted because it was sent and paid gas.
+
+> **Disclosure.** All of this activity comes from the 4lpha team's own wallets and money: live tests, gate runs and the agents we hired in production. There are no outside users yet.
+
+| Metric | Campaign period (Nov 5 to Dec 5, 11:59 pm EST) | To date (Dec 9, 14:54 UTC) |
+|---|---|---|
+| Onchain transactions | **282** | **396** |
+| Tokenized stock swap volume | **915.08 USDC** in 63 swaps | **1,036.44 USDC** in 88 swaps |
+| of which swaps by agent wallets | 909.17 USDC in 61 swaps (37 buys, 24 sells) | 991.38 USDC in 84 swaps (51 buys, 33 sells) |
+| of which collateral swaps for the Lending tests | 5.91 USDC in 2 swaps | 45.06 USDC in 4 swaps |
+| Average agent swap | 14.90 USDC | 11.80 USDC |
+| Liquidity placed in Aerodrome Slipstream positions (LP and Grid) | 364.24 USDC and 2.13 NVDAc, in 60 transactions | 648.50 USDC and 4.32 NVDAc, in 89 transactions |
+| Aave V4 debt repaid by the Health Guard reserve | 0.30 USDC | 1.93 USDC |
+| Stocks traded | NVDAc, GOOGLc, MSFTc, TSLAc, METAc | NVDAc, GOOGLc, MSFTc, TSLAc, METAc |
+| Wallets that held tokenized stocks | 6 | 6 |
+| Agent wallets | 6 | 7 |
+| Daily active agent wallets | average 2.18, peak 4, over 11 active days | average 2.36, peak 4, over 14 active days |
+| Weekly active agent wallets | 2, 1 and 5 (weeks of Nov 16, Nov 23, Nov 30) | 2, 1, 5 and 4 (adds the week of Dec 7) |
+| Transactions per agent wallet | 44.5 on average | 52.9 on average |
+| Users | 1 (our team) | 1 (our team) |
+
+- **Volume** is the USDC side of every stock swap, buys and sells added. Liquidity placed in pools is shown on its own row and not added to volume, because each Grid shift withdraws the old ranges and places the same capital again.
+- **Active wallets** count the agent wallets with at least one transaction that UTC day, or that week (weeks start on Monday). **Transactions per agent wallet** leave out ETH gas top-ups and the Builder Code test.
+- The campaign column ends at the deadline printed in the submission form's conditions; our first mainnet transaction was on Nov 18.
+
+## Builder Code
+
+Our Base Builder Code is **`bc_7ox56pmj`**. Base's attribution checker recognises it on a transaction we send ourselves: [this transaction](https://basescan.org/tx/0x4d29f3a637fc4630d5acf24c190392451698554daaf930ca92215ad0151d1344) carries only our ERC-8021 suffix and is read as attributed to `bc_7ox56pmj`.
+
+The agents' transactions are different, because 4lpha never sends them itself. Every order goes through the user's own Bankr wallet, and Bankr writes its own Builder Code, `bc_i85qhgg2`, into every transaction it sends: inside the user operation for a swap, after the calldata for a raw contract call. We measured that a code placed in front of Bankr's is still followed by it, and the checker reads only the last code. So the volume in [Usage so far](#usage-so-far) is attributed onchain to Bankr's code, not to `bc_7ox56pmj`.
+
+That is why this README proves our usage by the agents' wallet addresses and transaction hashes instead: every figure above can be recomputed from those wallets on Basescan, or row by row from the ledger.
 
 ---
 
