@@ -16,6 +16,8 @@ Built for Base **Stocks Maxxing**, track **Agentic Stock Finance**.
 
 </div>
 
+> **Not available to U.S. persons.** Every stock trade runs through the user's own Bankr account, and Bankr refuses tokenized stocks to users in the United States, the United Kingdom and sanctioned regions: without its location check, a stock swap is answered 403 `region_unverified` before any order is placed, and the agent holds. The hire step also asks every owner to confirm they are not a U.S. person and not located in those regions.
+
 ---
 
 ## What 4lpha Base is
@@ -263,7 +265,7 @@ The rules every order follows:
 ## Limits, stated plainly
 
 - **Real money, Base mainnet only.** There is no testnet mode. Nothing here is investment advice.
-- **Bankr refuses stocks to users in the US, the UK and sanctioned regions,** and needs a location check at bankr.bot every 30 days.
+- **Not for U.S. persons.** Bankr refuses stocks to users in the US, the UK and sanctioned regions and needs a location check at bankr.bot every 30 days; the hire step asks each owner to confirm they are not a U.S. person.
 - **While an agent runs, 4lpha's server holds a key that can swap from the wallet** inside the Bankr limits the owner set. Use a dedicated Bankr account and keep the recipient allowlist on.
 - **Grid and Custom LP need arbitrary contract calls on.** Bankr counts raw calldata as 0 USD against its limits, so a leaked key with that switch on can empty the wallet. Revoking the key leaves any live position in the pool, which the owner then withdraws.
 - **Costs:** Bankr takes 0.5 % on each swap. A buy and a sell of a stock cost about 0.7 to 1.6 % in our measured round trips, which any two-way strategy must clear before it earns.

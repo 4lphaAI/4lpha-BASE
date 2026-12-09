@@ -2,7 +2,9 @@
 /* CORE-SPEC 4.2, 4.5, 11.1: the connect step that replaces the QR pairing. The owner pastes an API key of their own
    Bankr account and confirms the listed requirements. The key is the user's money: it lives only in this password input and in the one
    request that sends it (`agenticRequest`, `redirect: "error"`), is cleared on any answer, and is never written to
-   storage, a cookie, a URL or a log. Nothing about the checklist is sent or stored. */
+   storage, a cookie, a URL or a log. Nothing about the checklist is sent or stored.
+   The residency box (operator, 2026-12-09, after Stocks Maxxing's rule that projects enabling trading for U.S. users are out of
+   scope) is a second, separate confirmation that Connect also needs. Bankr itself refuses tokenized stocks to the U.S. (FINDINGS 1.8). */
 import * as React from "react";
 import { Button } from "@/design-system";
 import { agenticRequest } from "@/lib/agentic";
@@ -15,6 +17,9 @@ const sunken: React.CSSProperties = { border: "1px solid var(--line-1)", borderR
 
 /** GRID-SPEC 11, 0 (the key posture of the 2026-11-28 rulings): the leaked-key sentence, word for word. */
 export const GRID_LEAKED_KEY = "A leaked key can empty this wallet: raw contract calls are not limited by Bankr's spending limits.";
+
+/** The residency confirmation, word for word: tokenized stocks are not offered to U.S. persons, the UK or sanctioned regions. */
+export const NOT_US_PERSON = "I am not a U.S. person, and I am not located in the United States, the United Kingdom or a sanctioned region.";
 
 /**
  * `grid` (GRID-SPEC 11): a grid hire needs raw contract calls, so C3's recipient allowlist, which refuses every raw call
@@ -53,11 +58,12 @@ export function bankrChecklist(dailyUsd: string, entryUsd: string, grid = false)
 export function BankrKeyConnect({ dailyUsd, entryUsd, disabled, onConnected, grid = false, lending = false }: { dailyUsd: string; entryUsd: string; disabled: boolean; onConnected(pairing: BankrConnected): void; grid?: boolean; lending?: boolean }) {
   const [apiKey, setApiKey] = React.useState("");
   const [accepted, setAccepted] = React.useState(false);
+  const [notUs, setNotUs] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const checklist = bankrChecklist(dailyUsd, entryUsd, grid || lending);
   const items = lending ? checklist.filter(item => item.id !== "C7").map(item => item.id === "G4" ? { ...item, text: "Wallet B holds ETH on Base for gas. 4lpha checks the gas reserve before accepting the hire." } : item) : checklist;
-  const ready = !disabled && !busy && accepted && KEY_FORMAT.test(apiKey);
+  const ready = !disabled && !busy && notUs && accepted && KEY_FORMAT.test(apiKey);
   const connect = () => {
     if (!ready) return;
     const sent = apiKey;
@@ -84,6 +90,10 @@ export function BankrKeyConnect({ dailyUsd, entryUsd, disabled, onConnected, gri
         {items.map(item => <li key={item.id} style={{ paddingBlock: 3 }}>{item.text}</li>)}
       </ul>
       <label style={{ display: "flex", alignItems: "baseline", gap: 8, marginTop: 12 }}>
+        <input type="checkbox" checked={notUs} disabled={busy} onChange={e => setNotUs(e.target.checked)} />
+        {NOT_US_PERSON}
+      </label>
+      <label style={{ display: "flex", alignItems: "baseline", gap: 8, marginTop: 8 }}>
         <input type="checkbox" checked={accepted} disabled={busy} onChange={e => setAccepted(e.target.checked)} />
         I have read and agree to all the requirements above.
       </label>
