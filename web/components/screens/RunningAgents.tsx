@@ -25,7 +25,10 @@ const MODE_LOGO: Readonly<Record<string, string>> = { portfolio: RESOURCES.modeS
    swapped, plus for Grid and LP the liquidity the pool traded through its ranges. An agent hired later has no entry and
    keeps the venue strip. */
 const STATS_AS_OF = "Dec 4, 2026";
-const RUNNING_STATS: Readonly<Record<string, { delegated: string; volume: string }>> = {
+/* Operator, 2026-12-10: the Lending card shows Delegated (wallet B's reserve budget) and "Total saved" (the USDC the guard has
+   repaid on wallet A's loan), read from its public page that day, in place of the venue strip. */
+const RUNNING_STATS: Readonly<Record<string, { delegated: string; volume: string; volumeLabel?: string; asOf?: string }>> = {
+  "0x71d4c8fd6fc0a7d6821dfc37d9b61a6fa8521ba3": { delegated: "10", volume: "1.63", volumeLabel: "Total saved", asOf: "Dec 10, 2026" },
   "0xf59714bd4de7f2e17d2e6a5d89aef524d4ee82bd": { delegated: "10", volume: "~10" },
   "0x1d18750722183838967ee023ba5a477f09359271": { delegated: "105", volume: "85" },
   "0xed97cd59dc74b454672a83000b8dcdbb0a2ab7dc": { delegated: "100", volume: "101" },
@@ -97,10 +100,10 @@ export function RunningAgentCard({ agent, go }: { agent: RunningAgent; go(route:
       <span className="fl-card__spec-group">
         <span className="fl-card__spec-item"><img src={PROTOCOL_LOGOS["bankr-wallet"]} alt="" className="fl-card__spec-logo fl-card__spec-logo--square" />Bankr Wallet</span>
       </span>
-    </div> : <div className="fl-card__spec fl-run-stats" data-run-stats={agent.walletAddress} title={"As of " + STATS_AS_OF}>
+    </div> : <div className="fl-card__spec fl-run-stats" data-run-stats={agent.walletAddress} title={"As of " + (stats.asOf ?? STATS_AS_OF)}>
       <span className="fl-run-stat"><span className="fl-run-stat__label">Delegated</span><span className="fl-run-stat__value">{stats.delegated}<small>USDC</small></span></span>
       <span className="fl-card__spec-divider" aria-hidden="true" />
-      <span className="fl-run-stat fl-run-stat--end"><span className="fl-run-stat__label">Total volume</span><span className="fl-run-stat__value">{stats.volume}<small>USDC</small></span></span>
+      <span className="fl-run-stat fl-run-stat--end"><span className="fl-run-stat__label">{stats.volumeLabel ?? "Total volume"}</span><span className="fl-run-stat__value">{stats.volume}<small>USDC</small></span></span>
     </div>}
     <div className="fl-card__foot">
       <div className="fl-card__price" style={{ display: "grid", gap: 4 }}>

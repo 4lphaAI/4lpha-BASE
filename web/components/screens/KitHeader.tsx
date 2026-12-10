@@ -13,6 +13,8 @@ import { WallpaperButton } from "@/components/wallpaper/Wallpaper";
 
 /** UI-PORT-SPEC 8: the network chip's mark, the Base square (`public/design/protocols/base.svg`). */
 const BASE_MARK = PROTOCOL_LOGOS.base;
+/** Operator, 2026-12-10: the Solana edition in the network menu, with the SOL edition's own header mark (copied from its `web/public/assets/solana.png`). */
+const SOLANA_MARK = "/design/protocols/solana.png";
 
 /**
  * CORE-SPEC 12.1, condition X03: the header's wallet control on Base. RainbowKit's
@@ -121,6 +123,12 @@ function KitHeader({ route, go, search, onSearchChange }: {
                 <a href="https://4lpha.tech/" target="_blank" rel="noreferrer" className="fl-netmenu__opt" style={{ textDecoration: "none" }}>
                   <img src={RESOURCES.bnbChain} alt="" style={{ width: 16, height: 16, flex: "0 0 auto" }} />
                   <span>BSC</span>
+                </a>
+              </li>
+              <li role="option" aria-selected="false" style={{ listStyle: "none" }}>
+                <a href="https://sol.4lpha.tech/" target="_blank" rel="noreferrer" className="fl-netmenu__opt" style={{ textDecoration: "none" }}>
+                  <img src={SOLANA_MARK} alt="" style={{ width: 16, height: 16, flex: "0 0 auto", borderRadius: 4 }} />
+                  <span>SOL</span>
                 </a>
               </li>
             </ul>
