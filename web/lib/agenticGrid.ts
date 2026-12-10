@@ -257,12 +257,20 @@ export function atomicText(raw: string, decimals: number, maxFraction: number): 
   return fraction.length === 0 ? (value / scale).toString(10) : `${value / scale}.${fraction}`;
 }
 
-/** H6, BSC `heldLegText`: the leg a rung holds, in its own asset ("2.5 USDC" for a buy rung, "0.0167 NVDAc" for a sell rung); a hyphen when unread or closed. */
+/**
+ * H6, BSC `heldLegText`: the leg a rung holds, in its own asset ("2.5 USDC" for a buy rung, "0.0167 NVDAc" for a sell rung); a hyphen when unread or closed.
+ * On Base a crossed rung can wait unshifted (the daily quota, the gas gate), so it shows what it really holds: a filled buy rung its stock, a filled sell
+ * rung its USDC, and a rung the price sits inside both legs.
+ */
 export function gridHeldLegText(rung: Pick<GridRung, "role" | "state" | "amount0Raw" | "amount1Raw">, symbol: string | null): string {
   if (rung.state === "closed") return "-";
-  const raw = rung.role === "buy" ? rung.amount0Raw : rung.amount1Raw;
-  const text = raw === null || raw === undefined ? null : rung.role === "buy" ? atomicText(raw, 6, 3) : atomicText(raw, 8, 6);
-  return text === null ? "-" : `${text} ${rung.role === "buy" ? "USDC" : symbol ?? "stock"}`;
+  const usdc = rung.amount0Raw === null || rung.amount0Raw === undefined ? null : atomicText(rung.amount0Raw, 6, 3);
+  const stock = rung.amount1Raw === null || rung.amount1Raw === undefined ? null : atomicText(rung.amount1Raw, 8, 6);
+  const usdcText = usdc === null ? null : `${usdc} USDC`, stockText = stock === null ? null : `${stock} ${symbol ?? "stock"}`;
+  const [own, other, ownAmount, otherAmount] = rung.role === "buy" ? [usdcText, stockText, usdc, stock] : [stockText, usdcText, stock, usdc];
+  if (own === null) return "-";
+  if (other === null || otherAmount === "0") return own;
+  return ownAmount === "0" ? other : `${own} + ${other}`;
 }
 
 /* ── The run log (GRID-DETAIL-HOTFIX H5, BSC `sequenceOutcome`) ─────────────────────────────────────────────────────── */
